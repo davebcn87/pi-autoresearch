@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#070a08">
+<meta name="description" content="pi-autoresearch 2.0 moves measurement, verdicts, git commits, timing, and logging into one run_experiment call — ~40% cheaper per experiment, ~30% faster, zero forgotten logs.">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Simpler, Cheaper, Faster, Stronger. — pi-autoresearch 2.0">
+<meta property="og:description" content="One run_experiment call now measures, decides keep or discard by a fixed rule, commits or reverts, and logs it. ~40% cheaper per experiment.">
+<meta property="og:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-v2.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A terminal window reading -42% cheaper and -32% faster in block letters, above the command pi install npm:pi-autoresearch.">
+<meta property="og:url" content="https://davebcn87.github.io/pi-autoresearch/simpler-cheaper-faster-stronger.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Simpler, Cheaper, Faster, Stronger. — pi-autoresearch 2.0">
+<meta name="twitter:description" content="One run_experiment call now measures, decides keep or discard by a fixed rule, commits or reverts, and logs it. ~40% cheaper per experiment.">
+<meta name="twitter:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-v2.png">
+<meta name="twitter:image:alt" content="A terminal window reading -42% cheaper and -32% faster in block letters, above the command pi install npm:pi-autoresearch.">
+<link rel="canonical" href="https://davebcn87.github.io/pi-autoresearch/simpler-cheaper-faster-stronger.html">
+<link rel="icon" href="assets/og-image.webp">
+<title>Simpler, Cheaper, Faster, Stronger. — pi-autoresearch 2.0</title>
+<style>
+  :root {
+    --canvas: #070a08;
+    --ink: #eafff1;
+    --secondary: rgb(226 255 237 / 74%);
+    --tertiary: rgb(216 255 230 / 56%);
+    --border: rgb(113 255 159 / 18%);
+    --strong-border: rgb(113 255 159 / 34%);
+    --tint: rgb(113 255 159 / 4.5%);
+    --dark: #040605;
+    --green: #71ff9f;
+    --green-soft: rgb(113 255 159 / 14%);
+    --yellow: #ffd166;
+    --red: #ff6b7a;
+    --cyan: #67e8ff;
+    /* Homepage Pi terminal palette */
+    --term-bg: #282c34;
+    --term-chrome: #21252b;
+    --term-fg: #f1f1f4;
+    --term-dim: #7f848e;
+    --term-blue: #5faeff;
+    --term-green: #5fd787;
+    --term-yellow: #ffaf00;
+    --term-red: #ff5f5f;
+    --term-purple: #b294bb;
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 420px at 50% -120px, rgb(113 255 159 / 7%), transparent 70%),
+      var(--canvas);
+    color: var(--ink);
+    font-family: var(--font);
+    font-size: 17px;
+    line-height: 1.6;
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; transition: color 150ms ease; }
+  a:hover { color: var(--green); }
+  code, pre { font-family: var(--mono); }
+  code { font-size: 0.88em; color: var(--cyan); }
+  button { font: inherit; color: inherit; }
+
+  .shell { max-width: 820px; margin: 0 auto; padding: 0 24px; }
+
+  /* Sticky header + scroll hairline */
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgb(7 10 8 / 88%);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .read-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: var(--green);
+    transform-origin: left center;
+    transform: scaleX(0);
+    pointer-events: none;
+    opacity: 0.85;
+  }
+  .header-inner { display: flex; justify-content: space-between; align-items: center; height: 60px; font-size: 14px; }
+  .wordmark { font-family: var(--mono); font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
+  .nav { display: flex; align-items: center; gap: 22px; color: var(--secondary); }
+  .nav a { text-decoration: none; }
+  .nav-cta {
+    padding: 5px 11px;
+    border: 1px solid var(--strong-border);
+    border-radius: 6px;
+    color: var(--green);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    background: var(--tint);
+    transition: background-color 160ms ease, border-color 160ms ease, transform 150ms var(--ease-out);
+  }
+  .nav-cta:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) {
+    .nav-cta:hover { background: var(--green-soft); border-color: var(--green); color: var(--ink); }
+  }
+
+  main.shell { padding-block: 72px 104px; }
+  .eyebrow {
+    margin: 0 0 16px;
+    color: var(--green);
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px rgb(113 255 159 / 55%); }
+  h1 { margin: 0 0 20px; max-width: 22ch; font-size: clamp(2.3rem, 5.2vw, 3.8rem); line-height: 1.05; letter-spacing: -0.032em; text-wrap: balance; }
+  h1 span { display: block; }
+  .lede { max-width: 58ch; margin: 0; color: var(--secondary); font-size: 20px; line-height: 1.48; }
+  .lede strong { color: var(--ink); }
+  h2 { margin: 64px 0 12px; font-size: clamp(1.45rem, 3vw, 1.95rem); line-height: 1.15; letter-spacing: -0.02em; }
+  p, li { max-width: 64ch; }
+  p { margin: 0 0 14px; color: var(--secondary); }
+  strong { color: var(--ink); font-weight: 600; }
+
+  .note {
+    margin: 20px 0 0;
+    padding: 2px 0 2px 16px;
+    border-left: 2px solid var(--strong-border);
+    color: var(--secondary);
+    font-size: 15.5px;
+  }
+
+  /* Hero install pill */
+  .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+  .copy-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 10px 9px 14px;
+    border: 1px solid var(--strong-border);
+    border-radius: 8px;
+    background: var(--dark);
+    font-family: var(--mono);
+    font-size: 13.5px;
+    color: var(--ink);
+    cursor: pointer;
+    transition: border-color 160ms ease, background-color 160ms ease, transform 150ms var(--ease-out);
+  }
+  .copy-pill:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) {
+    .copy-pill:hover { border-color: var(--green); background: rgb(113 255 159 / 6%); }
+  }
+  .copy-pill .prompt { color: var(--green); user-select: none; }
+  .copy-badge {
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: var(--tint);
+    border: 1px solid var(--border);
+    color: var(--secondary);
+    font-size: 12px;
+    transition: color 160ms ease, border-color 160ms ease, background-color 160ms ease, filter 140ms ease, opacity 140ms ease;
+  }
+  .copy-pill.is-copied .copy-badge,
+  .term-btn.is-copied { color: var(--term-green); border-color: rgb(95 215 135 / 45%); background: rgb(95 215 135 / 12%); }
+  .is-swapping { filter: blur(2px); opacity: 0.45; }
+  .hero-meta { color: var(--tertiary); font-family: var(--mono); font-size: 12.5px; }
+
+  /* Homepage Pi terminal frame */
+  figure { margin: 22px 0 24px; }
+  .hero-race { margin: 34px 0 8px; }
+  .term-frame {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 9%);
+    border-radius: var(--radius);
+    background: var(--term-bg);
+    box-shadow:
+      0 24px 64px rgb(8 72 43 / 22%),
+      0 6px 24px rgb(4 44 25 / 18%);
+  }
+  .term-chrome {
+    min-height: 40px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    border-bottom: 1px solid rgb(255 255 255 / 8%);
+    background: var(--term-chrome);
+    color: rgb(255 255 255 / 54%);
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .term-lights { display: flex; gap: 7px; }
+  .term-lights i { width: 9px; height: 9px; border-radius: 50%; background: #e06c75; }
+  .term-lights i:nth-child(2) { background: #e5c07b; }
+  .term-lights i:nth-child(3) { background: #98c379; }
+  .term-title { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .term-controls { justify-self: end; display: inline-flex; align-items: center; gap: 8px; }
+  .term-shell { color: rgb(255 255 255 / 32%); }
+  .term-btn {
+    white-space: nowrap;
+    padding: 3px 8px;
+    border: 1px solid rgb(255 255 255 / 14%);
+    border-radius: 5px;
+    background: rgb(255 255 255 / 4%);
+    color: rgb(255 255 255 / 74%);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease, transform 140ms var(--ease-out);
+  }
+  .term-btn:active { transform: scale(0.96); }
+  @media (hover: hover) and (pointer: fine) {
+    .term-btn:hover { border-color: rgb(255 255 255 / 30%); color: var(--term-fg); background: rgb(255 255 255 / 9%); }
+  }
+  .term-btn.is-keycap {
+    border-color: rgb(255 175 0 / 48%);
+    border-bottom-width: 2px;
+    color: var(--term-yellow);
+    background: rgb(255 175 0 / 8%);
+  }
+  .term-btn.is-keycap:active { transform: translateY(1px) scale(0.97); }
+  .term-btn.is-resume {
+    border-color: rgb(95 215 135 / 50%);
+    color: var(--term-green);
+    background: rgb(95 215 135 / 10%);
+  }
+
+  .term-screen {
+    margin: 0;
+    padding: 18px 20px;
+    background: var(--term-bg);
+    color: var(--term-fg);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.48;
+    white-space: pre;
+    overflow-x: auto;
+    tab-size: 2;
+    transition: opacity 150ms var(--ease-out), filter 150ms var(--ease-out);
+  }
+
+  /* ANSI spans */
+  .a-b { font-weight: 700; }
+  .a-d { color: var(--term-dim); }
+  .a-g { color: var(--term-green); }
+  .a-y { color: var(--term-yellow); }
+  .a-r { color: var(--term-red); }
+  .a-bl { color: var(--term-blue); }
+  .a-p { color: var(--term-purple); }
+  .a-w { color: var(--term-fg); }
+  .a-cur { background: var(--term-fg); color: var(--term-bg); }
+  .a-inv-g { background: rgb(95 215 135 / 18%); color: var(--term-green); }
+  .a-hi-g { color: var(--term-green); font-weight: 700; text-shadow: 0 0 12px rgb(95 215 135 / 40%); }
+  .a-hi-y { color: var(--term-yellow); font-weight: 700; text-shadow: 0 0 12px rgb(255 175 0 / 40%); }
+  .a-dim-box { opacity: 0.42; }
+
+  figcaption { margin-top: 10px; color: var(--tertiary); font-size: 13px; }
+  figcaption code { color: var(--cyan); }
+
+  /* Verdict picker */
+  .verdict-lab { margin: 20px 0 0; }
+  .verdict-figure { margin: 0; }
+  .rules {
+    display: grid;
+    margin: 0 0 14px;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .rules li { max-width: none; margin: 0; border-top: 1px solid var(--border); }
+  .rules li:first-child { border-top: 0; }
+  .rule-btn {
+    width: 100%;
+    text-align: left;
+    display: grid;
+    grid-template-columns: 140px 1fr auto;
+    gap: 14px;
+    align-items: baseline;
+    padding: 12px 16px;
+    border: 0;
+    background: var(--dark);
+    cursor: pointer;
+    position: relative;
+    transition: background-color 150ms ease, transform 140ms var(--ease-out);
+  }
+  .rule-btn::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 2.5px;
+    background: var(--accent, var(--green));
+    transform: scaleY(0);
+    transition: transform 200ms var(--ease-out);
+  }
+  .rule-btn[aria-pressed="true"] { background: var(--tint); }
+  .rule-btn[aria-pressed="true"]::before { transform: scaleY(1); }
+  .rule-btn:active { transform: scale(0.994); }
+  @media (hover: hover) and (pointer: fine) {
+    .rule-btn:hover { background: var(--tint); }
+  }
+  .verdict { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+  .verdict.keep { color: var(--green); }
+  .verdict.discard { color: var(--yellow); }
+  .verdict.fail { color: var(--red); }
+  .rule-desc { color: var(--secondary); font-size: 15px; }
+  .rule-hint { font-family: var(--mono); font-size: 11px; color: var(--tertiary); opacity: 0.6; transition: opacity 150ms ease, color 150ms ease; }
+  .rule-btn[aria-pressed="true"] .rule-hint { opacity: 1; color: var(--ink); }
+
+  /* Measured A/B benchmark table */
+  .bench-card {
+    margin: 22px 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--dark);
+    overflow: hidden;
+  }
+  .bench-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13.5px; }
+  .bench-table th, .bench-table td { padding: 12px 16px; text-align: right; border-top: 1px solid var(--border); }
+  .bench-table thead th {
+    border-top: 0;
+    color: var(--tertiary);
+    font-size: 11.5px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--tint);
+  }
+  .bench-table th:first-child, .bench-table td:first-child { text-align: left; font-family: var(--font); font-size: 15px; color: var(--ink); }
+  .bench-table td:nth-child(2) { color: var(--tertiary); }
+  .bench-table td:nth-child(3) { color: var(--ink); font-weight: 600; }
+  .bench-table td.gain { color: var(--green); font-weight: 600; }
+  .bench-table .sub { color: var(--tertiary); font-size: 13px; font-weight: 400; }
+  .bench-foot { margin: 0; color: var(--tertiary); font-size: 13px; line-height: 1.55; }
+
+  /* Compact upgrade checklist */
+  .checklist { display: grid; margin: 18px 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .checklist li { max-width: none; display: grid; grid-template-columns: 196px 1fr; gap: 18px; margin: 0; padding: 13px 18px; border-top: 1px solid var(--border); background: var(--dark); }
+  .checklist li:first-child { border-top: 0; }
+  .checklist b { color: var(--ink); font-weight: 600; font-size: 15px; }
+  .checklist span { color: var(--secondary); font-size: 15px; }
+
+  .closing { margin-top: 20px; color: var(--ink); font-size: 18px; }
+  .footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--border); }
+  .footer p { font-size: 14.5px; }
+
+  /* Progressive-enhancement reveals */
+  .motion-on .hero-enter {
+    opacity: 0;
+    transform: translateY(14px);
+    animation: heroIn 500ms var(--ease-out) forwards;
+  }
+  .motion-on .hero-enter:nth-child(1) { animation-delay: 0ms; }
+  .motion-on .hero-enter:nth-child(2) { animation-delay: 55ms; }
+  .motion-on .hero-enter:nth-child(3) { animation-delay: 115ms; }
+  .motion-on .hero-enter:nth-child(4) { animation-delay: 170ms; }
+  @keyframes heroIn { to { opacity: 1; transform: none; } }
+
+  .motion-on .reveal {
+    opacity: 0;
+    transform: translateY(14px);
+    transition: opacity 460ms var(--ease-out), transform 460ms var(--ease-out);
+  }
+  .motion-on .reveal.is-visible { opacity: 1; transform: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .motion-on .hero-enter { transform: none; animation: fadeOnly 220ms ease forwards; animation-delay: 0ms !important; }
+    .motion-on .reveal { transform: none; transition: opacity 220ms ease; }
+    @keyframes fadeOnly { to { opacity: 1; } }
+    .is-swapping { filter: none; }
+  }
+
+  @media (max-width: 640px) {
+    main.shell { padding-block: 48px 72px; }
+    .lede { font-size: 18px; }
+    .copy-pill { font-size: 12px; padding: 8px 9px 8px 12px; gap: 8px; }
+    .term-chrome { grid-template-columns: auto 1fr auto; padding: 0 11px; gap: 8px; }
+    .term-title { text-align: left; }
+    .term-screen { padding: 14px 13px; font-size: 11px; line-height: 1.44; }
+    .rule-btn { grid-template-columns: 1fr auto; gap: 4px 12px; }
+    .rule-desc { grid-column: 1 / -1; }
+    .bench-table { font-size: 12px; }
+    .bench-table th, .bench-table td { padding: 10px 10px; }
+    .bench-table th:first-child, .bench-table td:first-child { font-size: 13.5px; }
+    .bench-table .sub { display: none; }
+    .checklist li { grid-template-columns: 1fr; gap: 4px; }
+    .nav { gap: 14px; }
+    .term-shell { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="shell header-inner">
+    <a class="wordmark" href="index.html"><img src="assets/og-image.webp" width="24" height="24" alt="" style="border-radius:4px">pi-autoresearch</a>
+    <nav class="nav" aria-label="Site">
+      <a href="configuration.html">Docs</a>
+      <a href="https://github.com/davebcn87/pi-autoresearch">GitHub</a>
+      <a class="nav-cta" href="#install">Get 2.0</a>
+    </nav>
+  </div>
+  <div class="read-progress" id="read-progress" aria-hidden="true"></div>
+</header>
+
+<main class="shell">
+  <article>
+    <header>
+      <p class="eyebrow hero-enter"><span class="live-dot" aria-hidden="true"></span>Release · v2.0.0</p>
+      <h1 class="hero-enter">Simpler, Cheaper, <span>Faster, Stronger.</span></h1>
+      <p class="lede hero-enter">In 1.x, the model had to measure, choose keep or discard, and remember to log it. In 2.0, one <code>run_experiment</code> call does all of it by a fixed rule — ~40% cheaper per experiment, ~30% faster, and zero forgotten logs.</p>
+      <div class="hero-actions hero-enter">
+        <button class="copy-pill" type="button" data-copy="pi install npm:pi-autoresearch" aria-label="Copy install command: pi install npm:pi-autoresearch">
+          <span><span class="prompt">$ </span>pi install npm:pi-autoresearch</span>
+          <span class="copy-badge" data-copy-label>Copy</span>
+        </button>
+        <span class="hero-meta">Tested on Pi 1.7</span>
+      </div>
+    </header>
+
+    <!-- 1. Before / after ASCII diagram -->
+    <figure class="hero-race reveal" id="race-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">1.x vs 2.0 — one experiment</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" id="replay-race">↻ Replay</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="race-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Amber boxes depended on the model's memory; green boxes are handled by the tool. One fewer model turn on every experiment.</figcaption>
+    </figure>
+
+    <!-- 2. Fixed verdict rule -->
+    <h2>Same result in, same verdict out</h2>
+    <p><code>log_experiment</code> is gone. <code>run_experiment</code> runs your benchmark and checks, decides keep or discard by a fixed rule, commits or undoes the code, and saves <code>.auto/</code> on every run so dead ends aren't lost. Pick a case to see what Pi returns:</p>
+
+    <div class="verdict-lab reveal" id="verdict-lab">
+      <ul class="rules" aria-label="Verdict rules — select one to preview output">
+        <li>
+          <button class="rule-btn" type="button" data-case="keep" style="--accent: var(--green)" aria-pressed="true">
+            <span class="verdict keep">keep</span>
+            <span class="rule-desc">Passes and beats your best run. Code is committed cleanly.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-case="discard" style="--accent: var(--yellow)" aria-pressed="false">
+            <span class="verdict discard">discard</span>
+            <span class="rule-desc">Passes, equal or worse. Code is undone; learnings still committed.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-case="checks_failed" style="--accent: var(--red)" aria-pressed="false">
+            <span class="verdict fail">checks_failed</span>
+            <span class="rule-desc">Benchmark passes, checks fail. Undone.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-case="crash" style="--accent: var(--red)" aria-pressed="false">
+            <span class="verdict fail">crash</span>
+            <span class="rule-desc">Benchmark fails or times out. Undone.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+      </ul>
+
+      <figure class="verdict-figure">
+        <div class="term-frame">
+          <div class="term-chrome">
+            <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-title" id="verdict-title">run_experiment — keep</span>
+            <span class="term-controls"><span class="term-shell" id="verdict-git">code + .auto/ committed</span></span>
+          </div>
+          <pre class="term-screen" id="verdict-screen" aria-live="polite"></pre>
+        </div>
+      </figure>
+    </div>
+
+    <p class="note"><strong>Noisy benchmark?</strong> Because the rule is fixed, steady <code>.auto/measure.sh</code> first — warm up and print a median. Pass <code>keep_on_tie</code> when you simplify code for the exact same score.</p>
+
+    <!-- 2b. Measured A/B cost savings -->
+    <h2>~40% cheaper per experiment</h2>
+    <p>Removing <code>log_experiment</code> doesn't just cut a turn — it keeps the conversation shorter, so every later turn reads fewer tokens too. We ran 1.9.0 and 2.0.0 side by side on the same 3-file optimization benchmark (Claude Sonnet 4.6, Pi 1.7):</p>
+
+    <div class="bench-card reveal">
+      <table class="bench-table">
+        <thead>
+          <tr>
+            <th>Measured</th>
+            <th>v1.9.0</th>
+            <th>v2.0.0</th>
+            <th>Change</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Cost / experiment</td>
+            <td>$0.197</td>
+            <td>$0.114</td>
+            <td class="gain">−42%</td>
+          </tr>
+          <tr>
+            <td>25-run session <span class="sub">(matched pair)</span></td>
+            <td>$4.70</td>
+            <td>$2.64</td>
+            <td class="gain">−44%</td>
+          </tr>
+          <tr>
+            <td>Model turns / experiment</td>
+            <td>3.6</td>
+            <td>2.4</td>
+            <td class="gain">−33%</td>
+          </tr>
+          <tr>
+            <td>Time / experiment</td>
+            <td>14.5s</td>
+            <td>9.9s</td>
+            <td class="gain">−32%</td>
+          </tr>
+          <tr>
+            <td>Run-to-log mismatches</td>
+            <td>7 <span class="sub">in 50</span></td>
+            <td>0 <span class="sub">in 42</span></td>
+            <td class="gain">exact 1:1</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="bench-foot">Two interleaved trials per version on the same 3-file Node.js pipeline (medium thinking; 50 logged runs on 1.9 vs 42 on 2.0 because trial 2 of 2.0 stopped at 17, so averages are per experiment). A separate 3-trial 8-run test measured −35% cost. Savings are smaller when an experiment needs many edits before running.</p>
+
+    <!-- 3. Esc means pause -->
+    <h2>Esc actually means pause</h2>
+    <p>The old timers are gone — Pi 1.7 now handles pausing, continuing, and retries itself. Hit <code>Esc</code>, even mid-check, and the loop stops, leaves your edits alone, and stays paused across <code>/reload</code> until <code>/autoresearch resume</code>.</p>
+
+    <figure class="reveal" id="pause-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">pi — try pressing Esc</span>
+          <span class="term-controls">
+            <button class="term-btn is-keycap" type="button" id="pause-toggle">Esc</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="pause-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Press <code>Esc</code> on your keyboard (or click the button) while this is on screen.</figcaption>
+    </figure>
+
+    <!-- 4. Multi-stage timing -->
+    <h2>See where the time goes</h2>
+    <p>Every run prints total loop time, benchmark time, checks time, and the single slowest step. Name stages inside <code>.auto/measure.sh</code> to see which part actually slows you down:</p>
+
+    <figure class="reveal" id="timing-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title" id="timing-title">pi — loop timing (3 stages)</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" id="timing-toggle" aria-pressed="true">Default (no markers)</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="timing-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Every named span is saved in <code>.auto/log.jsonl</code>, and <code>longest:</code> points to the slowest stage instead of the whole script.</figcaption>
+    </figure>
+
+    <!-- 5. Long runs (no redundant terminal needed) -->
+    <h2>Built for long runs</h2>
+    <p>When the conversation hits 70%, autoresearch swaps old chat history for a summary built from <code>.auto/</code> — only right after a logged experiment, never mid-edit, with that last result still on screen. Reset your baseline mid-session and progress still tracks from the very first run.</p>
+
+    <!-- 6. Upgrade checklist -->
+    <h2>Before you upgrade</h2>
+    <p>Five breaking changes if you have an existing <code>.auto/</code> setup:</p>
+    <ul class="checklist reveal">
+      <li><b>Print the score</b><span><code>.auto/measure.sh</code> must print <code>METRIC &lt;name&gt;=&lt;number&gt;</code> matching <code>init_experiment</code> (letters, digits, <code>_</code>, <code>.</code>, or <code>µ</code>).</span></li>
+      <li><b>Verdicts are automatic</b><span>Strictly better wins; equal or worse is undone. Use <code>keep_on_tie</code> for exact ties.</span></li>
+      <li><b>Crashes roll back</b><span>Failed benchmarks and failed checks are logged and undone in the same call.</span></li>
+      <li><b><code>off</code> and <code>clear</code> pause</b><span>With <code>.auto/prompt.md</code> present, both pause. Use <code>/autoresearch finalize</code> or delete <code>.auto/</code> to stop.</span></li>
+      <li><b>Retries live in Pi</b><span>Exhausted retries pause instead of re-prompting. Raise <code>retry.maxRetries</code> in Pi's settings for overnight runs (tune compaction in <code>.auto/config.json</code>).</span></li>
+    </ul>
+
+    <!-- 7. Install + payoff -->
+    <h2 id="install">Try 2.0</h2>
+    <figure class="reveal">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">install</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" data-copy="pi install npm:pi-autoresearch" data-copy-label>Copy</button>
+          </span>
+        </div>
+<pre class="term-screen"><span class="a-g">$</span> pi install npm:pi-autoresearch
+<span class="a-d"># then, inside pi</span>
+<span class="a-bl">/reload</span></pre>
+      </div>
+    </figure>
+    <p class="closing"><strong>Let the agent spend its tokens on better ideas. Let the rule decide what stays.</strong></p>
+
+    <footer class="footer">
+      <p class="eyebrow">Shipped in</p>
+      <p>pi-autoresearch 2.0.0 (tested on Pi 1.7) — <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. Most of this release comes from <a href="https://github.com/davebcn87/pi-autoresearch/pull/106">Tobi Lütke's pull request</a>.</p>
+    </footer>
+  </article>
+</main>
+
+<script src="v2.js" defer></script>
+</body>
+</html>
