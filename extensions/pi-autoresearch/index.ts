@@ -963,7 +963,10 @@ function renderDashboardLines(
     }
   }
 
-  // Runs summary
+  const latestTiming = cur.at(-1)?.timing;
+  const timingInline = latestTiming ? `  ${th.fg("dim", "·")}  ${th.fg("muted", timingSummary(latestTiming))}` : "";
+
+  // Runs summary (with inline loop timing to save vertical space)
   const confSuffix = st.confidence !== null
     ? (() => {
         const confStr = st.confidence!.toFixed(1);
@@ -978,7 +981,8 @@ function renderDashboardLines(
         confSuffix +
         (discarded > 0 ? `  ${th.fg("warning", `${discarded} discarded`)}` : "") +
         (crashed > 0 ? `  ${th.fg("error", `${crashed} crashed`)}` : "") +
-        (checksFailed > 0 ? `  ${th.fg("error", `${checksFailed} checks failed`)}` : ""),
+        (checksFailed > 0 ? `  ${th.fg("error", `${checksFailed} checks failed`)}` : "") +
+        timingInline,
       width
     )
   );
@@ -1013,55 +1017,30 @@ function renderDashboardLines(
     // names. Truncating this line silently hid the first-baseline suffix.
     lines.push(...wrapTextWithAnsi(progressLine, Math.max(1, width)));
 
-    // Progress secondary metrics — wrap into lines that fit width, indented
+    // Progress secondary metrics — compact single line showing only major changes (|delta| >= 1%)
     if (st.secondaryMetrics.length > 0) {
       const indent = "            "; // 12 chars to align under progress value
-      const maxLineW = width - 2 - indent.length; // 2 for leading "  "
-
-      // Build individually-colored parts
-      const secParts: string[] = [];
+      const majorParts: Array<{ absPct: number; part: string }> = [];
       for (const sm of st.secondaryMetrics) {
         const val = bestSecondary[sm.name];
         const bv = baselineSec[sm.name];
-        if (val !== undefined) {
-          let part = th.fg("muted", `${sm.name}: ${formatNum(val, sm.unit)}`);
-          if (bv !== undefined && bv !== 0 && val !== bv) {
-            const p = ((val - bv) / bv) * 100;
-            const s = p > 0 ? "+" : "";
-            const dir = resolveSecondaryDirection(sm, st.bestDirection);
-            const c = isBetter(val, bv, dir) ? "success" : "error";
-            part += th.fg(c, ` ${s}${p.toFixed(1)}%`);
-          }
-          secParts.push(part);
+        if (val !== undefined && bv !== undefined && bv !== 0 && val !== bv) {
+          const p = ((val - bv) / bv) * 100;
+          if (Math.abs(p) < 1.0) continue;
+          const s = p > 0 ? "+" : "";
+          const dir = resolveSecondaryDirection(sm, st.bestDirection);
+          const c = isBetter(val, bv, dir) ? "success" : "error";
+          const part = th.fg("muted", `${sm.name}: ${formatNum(val, sm.unit)}`) + th.fg(c, ` ${s}${p.toFixed(1)}%`);
+          majorParts.push({ absPct: Math.abs(p), part });
         }
       }
-
-      // Flow-wrap parts into lines
-      if (secParts.length > 0) {
-        let curLine = "";
-        let curVisW = 0;
-        for (const part of secParts) {
-          const partVisW = visibleWidth(part);
-          const sep = curLine ? "  " : "";
-          if (curLine && curVisW + sep.length + partVisW > maxLineW) {
-            lines.push(truncateToWidth(`  ${th.fg("dim", indent)}${curLine}`, width));
-            curLine = part;
-            curVisW = partVisW;
-          } else {
-            curLine += sep + part;
-            curVisW += sep.length + partVisW;
-          }
-        }
-        if (curLine) {
-          lines.push(truncateToWidth(`  ${th.fg("dim", indent)}${curLine}`, width));
-        }
+      if (majorParts.length > 0) {
+        majorParts.sort((a, b) => b.absPct - a.absPct);
+        const top = majorParts.slice(0, 4).map((x) => x.part).join("  ");
+        lines.push(truncateToWidth(`  ${th.fg("dim", indent)}${top}`, width));
       }
     }
   }
-
-  const latestTiming = cur.at(-1)?.timing;
-  if (latestTiming) lines.push(truncateToWidth(`  ${th.fg("muted", timingSummary(latestTiming))}`, width));
-  lines.push("");
 
   // Determine visible rows once — used for both column sizing and rendering
   const effectiveMax = maxRows <= 0 ? st.results.length : maxRows;
