@@ -285,7 +285,7 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     assert.equal(discRes.details.experiment.status, "discard");
     assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "bad-code\n");
     assert.match(discRes.content[0].text, /NOT committed \(discard:/);
-    assert.match(discRes.content[0].text, /git checkout -- \./);
+    assert.doesNotMatch(discRes.content[0].text, /git checkout -- \./);
     assert.match(discRes.content[0].text, /Full run log:/);
     const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
     assert.match(headMsgAfterDiscard, /^chore\(autoresearch\): #2 discard/);

@@ -53,7 +53,12 @@ import {
   firstComparableBaseline,
 } from "./jsonl.ts";
 import { resolveSecondaryDirection, projectLog } from "./projection.ts";
-export { resolveSecondaryDirection, projectLog };
+import {
+  DEFAULT_TIME_GOAL_SECONDS,
+  selectExperimentTips,
+  type SecondaryRegression,
+} from "./tips.ts";
+export { resolveSecondaryDirection, projectLog, selectExperimentTips };
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
 import {
   autoresearchSummaryPathsFor,
@@ -449,62 +454,6 @@ function isBetter(
   return direction === "lower" ? current < best : current > best;
 }
 
-const SLOW_RUN_THRESHOLD_SECS = 300; // 5-minute default experiment time goal
-const CONSECUTIVE_FAIL_TIP_THRESHOLD = 5;
-
-function buildSafeRevertCommand(): string {
-  return `git reset -q HEAD -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
-}
-
-export function buildExperimentTips(opts: {
-  durationSeconds: number;
-  timeGoalSeconds?: number;
-  consecutiveNonKeep: number;
-  lastGoodSha: string;
-  hasCustomTimingSpans: boolean;
-  hasIdeas?: boolean;
-  longestPole?: string;
-}): string[] {
-  const tips: string[] = [];
-  const goalSecs =
-    typeof opts.timeGoalSeconds === "number" && opts.timeGoalSeconds > 0
-      ? opts.timeGoalSeconds
-      : SLOW_RUN_THRESHOLD_SECS;
-
-  if (opts.durationSeconds > goalSecs) {
-    const mins = (opts.durationSeconds / 60).toFixed(1);
-    const goalMins = (goalSecs / 60).toFixed(goalSecs % 60 === 0 ? 0 : 1);
-    const poleNote = opts.longestPole ? ` Longest pole: ${opts.longestPole}.` : "";
-    const markerNote = opts.hasCustomTimingSpans
-      ? ""
-      : " Consider adding `TIMING start <stage>` / `TIMING end <stage>` markers in `.auto/measure.sh` to pinpoint where time goes.";
-    tips.push(
-      `⏱️ Slow run (${mins}m > ${goalMins}m target): optimize \`.auto/measure.sh\` to reach benchmarkable signal faster (or raise \`experimentTimeGoalSeconds\` in \`.auto/config.json\`).${poleNote}${markerNote}`
-    );
-  }
-
-  if (opts.consecutiveNonKeep >= 2 && opts.consecutiveNonKeep < CONSECUTIVE_FAIL_TIP_THRESHOLD) {
-    if (opts.hasIdeas) {
-      tips.push(
-        `💡 ${opts.consecutiveNonKeep} consecutive non-keep runs: consider reading \`.auto/ideas.md\` for fresh directions and pruning/updating it with what you just learned.`
-      );
-    } else {
-      tips.push(
-        `💡 ${opts.consecutiveNonKeep} consecutive non-keep runs: consider maintaining \`.auto/ideas.md\` with hypotheses and dead-ends so you don't repeat work.`
-      );
-    }
-  }
-
-  if (opts.consecutiveNonKeep >= CONSECUTIVE_FAIL_TIP_THRESHOLD) {
-    const revertCmd = buildSafeRevertCommand();
-    tips.push(
-      `🧭 ${opts.consecutiveNonKeep} consecutive non-keep runs: capture what you learned first (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`run_experiment\`), then consider resetting to last known good (${opts.lastGoodSha}) with:\n   ${revertCmd}`
-    );
-  }
-
-  return tips;
-}
-
 /** Compute the median of a numeric array (returns 0 for empty arrays) */
 function sortedMedian(values: number[]): number {
   if (values.length === 0) return 0;
@@ -601,7 +550,7 @@ function readExperimentTimeGoalSeconds(cwd: string): number {
   const config = readConfig(cwd);
   return (typeof config.experimentTimeGoalSeconds === "number" && Number.isFinite(config.experimentTimeGoalSeconds) && config.experimentTimeGoalSeconds > 0)
     ? config.experimentTimeGoalSeconds
-    : SLOW_RUN_THRESHOLD_SECS;
+    : DEFAULT_TIME_GOAL_SECONDS;
 }
 
 /** Read maxExperiments from the config file (if it exists) */
@@ -2008,29 +1957,20 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     const workDir = resolveWorkDir(ctx.cwd);
     const mdPath = autoresearchMdPath(workDir);
     const ideasPath = autoresearchIdeasPath(workDir);
-    const hasIdeas = fs.existsSync(ideasPath);
-
     const checksPath = autoresearchChecksPath(workDir);
-    const hasChecks = fs.existsSync(checksPath);
 
-    let extra =
+    // Keep this section completely static across turns (never branch on fs.existsSync
+    // of .auto/checks.sh or .auto/ideas.md) so creating/updating session files never
+    // busts the LLM prompt cache mid-loop.
+    const extra =
       "## Autoresearch Mode (ACTIVE)" +
       "\nYou are in autoresearch mode. Optimize the primary metric through an autonomous experiment loop." +
-      "\nCall init_experiment as soon as the objective and metric are known, before implementation or optimization. Then call run_experiment for every attempt — it runs the benchmark + checks, decides keep/discard/crash/checks_failed, handles git commit/revert and .auto/ logging automatically. NEVER STOP until interrupted." +
+      "\nCall init_experiment as soon as the objective and metric are known, before implementation or optimization. Then call run_experiment for every attempt — it runs the benchmark (+ checks if present), decides keep/discard/crash/checks_failed, auto-commits code on keep (or leaves the working tree intact with revert guidance and full log paths on non-keep), and always commits .auto/ learnings. NEVER STOP until interrupted." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
-      "\nWrite promising deferred ideas to .auto/ideas.md." +
+      `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed without committing.` +
+      `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
       `\n${BENCHMARK_GUARDRAIL}` +
       "\nIf the user sends a message while an experiment is running, let run_experiment finish first, then address their message.";
-
-    if (hasChecks) {
-      extra +=
-        "\n\n## Backpressure Checks (ACTIVE)" +
-        `\n${checksPath} runs automatically after every passing benchmark in run_experiment (its duration does not affect the primary metric; failures are logged as checks_failed without committing, leaving the working tree intact).`;
-    }
-
-    if (hasIdeas) {
-      extra += `\n\n💡 Ideas backlog exists at ${ideasPath} — check it for promising experiment paths. Prune stale entries.`;
-    }
 
     if (sections) {
       sections.autoresearch = extra;
@@ -2750,21 +2690,16 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         gitSummary += `\n⚠️ Failed to write .auto/log.jsonl: ${e instanceof Error ? e.message : String(e)}`;
       }
 
+      const segRuns = currentResults(state.results, state.currentSegment);
+
       if (status !== "keep") {
-        const lastGoodSha = experiment.commit || "HEAD";
         const reason =
           status === "crash"
             ? (timedOut ? "benchmark timed out" : `benchmark failed with exit code ${exitCode}`)
             : status === "checks_failed"
               ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
               : "primary metric did not improve over best";
-        const revertCmd = buildSafeRevertCommand();
         gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
-        if (status === "crash" || status === "checks_failed") {
-          gitSummary += `\n💡 Next: inspect the log, fix the issue, and re-run .auto/checks.sh / run_experiment — or revert to last good (${lastGoodSha}) with:\n   ${revertCmd}`;
-        } else {
-          gitSummary += `\n💡 Next: iterate on the current tree or revert to last good (${lastGoodSha}) with:\n   ${revertCmd}`;
-        }
       }
 
       // Always commit .auto/ (and legacy autoresearch.* files) on every logged run
@@ -2884,23 +2819,40 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       if (checksLogPath) {
         text += `\n📄 Full checks log: ${checksLogPath}`;
       }
-      if (status === "crash" && llmTruncation.content.trim()) {
-        text += `\n\n--- Crash output tail ---\n${llmTruncation.content.trim()}`;
-      } else if (status === "checks_failed" && checksOutput.trim()) {
-        const checksTail = truncateTail(checksOutput, {
-          maxLines: EXPERIMENT_MAX_LINES,
-          maxBytes: EXPERIMENT_MAX_BYTES,
-        });
-        text += `\n\n--- Checks output tail ---\n${checksTail.content.trim()}`;
-      }
 
-      // Contextual coaching tips: slow runs (>5m) & streak of 5+ non-keep runs
-      const segRuns = currentResults(state.results, state.currentSegment);
+      // Situational, throttled coaching tips (all centralized in tips.ts)
       let consecutiveNonKeep = 0;
       for (let i = segRuns.length - 1; i >= 0; i--) {
         if (segRuns[i].status === "keep") break;
         consecutiveNonKeep++;
       }
+      let consecutiveCrashes = 0;
+      for (let i = segRuns.length - 1; i >= 0; i--) {
+        if (segRuns[i].status !== "crash" && segRuns[i].status !== "checks_failed") break;
+        consecutiveCrashes++;
+      }
+      const timeGoalSecs = readExperimentTimeGoalSeconds(ctx.cwd);
+      const slowRunCount = segRuns.filter((r) => (r.timing?.runSeconds ?? 0) > timeGoalSecs).length +
+        (durationSeconds > timeGoalSecs && (experiment.timing?.runSeconds ?? 0) <= timeGoalSecs ? 1 : 0);
+
+      // Detect >=5% secondary metric regressions on keep using resolved directions
+      const secondaryRegressions: SecondaryRegression[] = [];
+      if (status === "keep" && Object.keys(secondaryMetrics).length > 0 && segRuns.length > 1) {
+        const baselines = findBaselineSecondary(state.results, state.currentSegment, state.secondaryMetrics);
+        for (const [name, value] of Object.entries(secondaryMetrics)) {
+          const bv = baselines[name];
+          if (bv === undefined || bv === 0 || value === bv) continue;
+          const def = state.secondaryMetrics.find((m) => m.name === name) ?? { name, unit: "" };
+          const dir = resolveSecondaryDirection(def, state.bestDirection);
+          if (!isBetter(value, bv, dir)) {
+            const pct = ((value - bv) / Math.abs(bv)) * 100;
+            if (Math.abs(pct) >= 5.0) {
+              secondaryRegressions.push({ name, deltaPct: pct });
+            }
+          }
+        }
+      }
+
       const lastGoodRun = [...segRuns].reverse().find((r) => r.status === "keep");
       const lastGoodSha = lastGoodRun?.commit || experiment.commit || "HEAD";
       const hasCustomTimingSpans = fullTiming.spans.some((s) => s.source !== "automatic");
@@ -2914,25 +2866,33 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       } catch {
         // ignore
       }
-      const coachingTips = buildExperimentTips({
+      const hasPriorDiscards = segRuns.slice(0, -1).some((r) => r.status === "discard");
+      const limitReached = state.maxExperiments !== null && segmentCount >= state.maxExperiments;
+      const missingParams: string[] = [];
+      if (!rawAsi.hypothesis) missingParams.push("hypothesis");
+      if (hadPriorRun && !prevLearning) missingParams.push("prev_learning");
+
+      const coachingTips = selectExperimentTips({
+        status,
+        segmentCount,
         durationSeconds,
-        timeGoalSeconds: readExperimentTimeGoalSeconds(ctx.cwd),
+        timeGoalSeconds: timeGoalSecs,
+        slowRunCount,
         consecutiveNonKeep,
+        consecutiveCrashes,
         lastGoodSha,
         hasCustomTimingSpans,
         hasIdeas,
+        hasPriorDiscards,
+        limitReached,
         longestPole,
+        fullOutputPath,
+        checksLogPath,
+        secondaryRegressions,
+        missingParams,
       });
       for (const tip of coachingTips) {
         text += `\n${tip}`;
-      }
-
-      // Subtle progressive-disclosure hint when optional learning fields weren't used
-      const missingHints: string[] = [];
-      if (!rawAsi.hypothesis) missingHints.push("hypothesis");
-      if (hadPriorRun && !prevLearning) missingHints.push("prev_learning");
-      if (missingHints.length > 0) {
-        text += `\n💡 Tip: optional run_experiment params ${missingHints.join(", ")} (plus keep_on_tie, revisits_run, asi) preserve structured learnings across reverts & compactions.`;
       }
 
       const afterSteer = await fireHook({
@@ -2943,24 +2903,18 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       });
       if (afterSteer) pi.sendUserMessage(afterSteer, { deliverAs: "steer" });
 
-      const limitReached = state.maxExperiments !== null && segmentCount >= state.maxExperiments;
       if (limitReached) {
         text += `\n\n🛑 Maximum experiments reached (${state.maxExperiments}). STOP the experiment loop now.`;
       }
       await dispatch(ctx, { type: "experiment_logged", limitReached, playbook: hasAutoresearchRules(ctx) });
-      if (!limitReached && isAutoresearchActive(runtime)) {
-        text += "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate.";
-      }
 
       text += `\n\n${llmTruncation.content}`;
       if (llmTruncation.truncated) {
         if (llmTruncation.truncatedBy === "lines") {
-          text += `\n\n[Showing last ${llmTruncation.outputLines} of ${llmTruncation.totalLines} lines.`;
+          text += `\n\n[Showing last ${llmTruncation.outputLines} of ${llmTruncation.totalLines} lines.]`;
         } else {
-          text += `\n\n[Showing last ${llmTruncation.outputLines} lines (${formatSize(EXPERIMENT_MAX_BYTES)} limit).`;
+          text += `\n\n[Showing last ${llmTruncation.outputLines} lines (${formatSize(EXPERIMENT_MAX_BYTES)} limit).]`;
         }
-        if (fullOutputPath) text += ` Full output: ${fullOutputPath}`;
-        text += `]`;
       }
       if (checksPass === false) {
         text += `\n\n── Checks output (last 80 lines) ──\n${checksOutput.split("\n").slice(-80).join("\n")}`;

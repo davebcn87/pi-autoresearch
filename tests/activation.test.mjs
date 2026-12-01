@@ -1082,9 +1082,10 @@ for (const [label, command] of [
         await writeFile(join(cwd, ".auto", "log.jsonl"), [
           JSON.stringify({ type: "config", name: "Same-cwd research", metricName: "runtime_ms", metricUnit: "ms", bestDirection: "lower" }),
           JSON.stringify({ run: 1, commit: "abcdef0", metric: 10, metrics: {}, status: "keep", description: "baseline", timestamp: 1 }),
+          JSON.stringify({ run: 2, commit: "abcdef0", metric: 12, metrics: {}, status: "discard", description: "prior discard", timestamp: 2 }),
         ].join("\n") + "\n");
         if (limitReached) {
-          await writeFile(join(cwd, ".auto", "config.json"), JSON.stringify({ maxIterations: 2 }));
+          await writeFile(join(cwd, ".auto", "config.json"), JSON.stringify({ maxIterations: 3 }));
         }
         const harness = createHarness({ cwd });
         await harness.handlers.get("session_start")({}, harness.ctx);
@@ -1106,13 +1107,12 @@ for (const [label, command] of [
         assert.equal(harness.aborted(), limitReached);
         if (limitReached) {
           assert.match(text, /STOP the experiment loop now/);
-          assert.doesNotMatch(text, /previous discard/);
+          assert.doesNotMatch(text, /prior discard's assumption/);
+        } else if (label === "keep") {
+          assert.match(text, /invalidates a prior discard's assumption/);
+          assert.match(text, /revisits_run/);
         } else {
-          assert.match(text, /invalidates a previous discard's rollback reason/);
-          assert.match(text, /weigh a targeted retry against other candidates/);
-          assert.match(text, /Don't revive a discarded idea without a changed assumption/);
-          assert.match(text, /Verification reruns to resolve measurement noise are separate/);
-          assert.doesNotMatch(text, /don't retry unchanged hypotheses/);
+          assert.doesNotMatch(text, /invalidates a prior discard's assumption/);
         }
       } finally {
         await rm(cwd, { recursive: true, force: true });
@@ -1120,6 +1120,30 @@ for (const [label, command] of [
     });
   }
 }
+
+test("before_agent_start system prompt section is cache-invariant when .auto/ideas.md or .auto/checks.sh change", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-cache-"));
+  try {
+    await mkdir(join(cwd, ".auto"), { recursive: true });
+    await writeFile(join(cwd, ".auto", "prompt.md"), "# rules\n");
+    const harness = createHarness({ cwd });
+    await harness.handlers.get("session_start")({}, harness.ctx);
+
+    const ev1 = { prompt: "go", systemPrompt: "base", systemPromptOptions: { sections: {} } };
+    await harness.handlers.get("before_agent_start")(ev1, harness.ctx);
+    const secBefore = ev1.systemPromptOptions.sections.autoresearch;
+    assert.ok(secBefore);
+
+    await writeFile(join(cwd, ".auto", "ideas.md"), "- try fusion\n");
+    await writeFile(join(cwd, ".auto", "checks.sh"), "#!/bin/bash\nexit 0\n");
+
+    const ev2 = { prompt: "go", systemPrompt: "base", systemPromptOptions: { sections: {} } };
+    await harness.handlers.get("before_agent_start")(ev2, harness.ctx);
+    assert.equal(ev2.systemPromptOptions.sections.autoresearch, secBefore);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("run_experiment leaves ordinary results unchanged and ignores malformed revisit annotations", () => {
   const harness = createHarness({ cwd: "/unused" });
