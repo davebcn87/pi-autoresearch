@@ -210,6 +210,8 @@ interface AutoresearchRuntime {
   iterationStartedAt?: number;
   /** The benchmark process in flight, for the spinner. */
   benchmark: RunningBenchmark | null;
+  /** The loop asked Pi to abort the run in flight, and it has not settled yet. */
+  abortRequested: boolean;
 }
 
 const AUTORESEARCH_RESUME_MESSAGE = "pi-autoresearch.resume";
@@ -826,6 +828,7 @@ function createSessionRuntime(): AutoresearchRuntime {
     loop: loop.init(),
     state: createExperimentState(),
     benchmark: null,
+    abortRequested: false,
   };
 }
 
@@ -1215,6 +1218,11 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   const isBusy = (ctx: ExtensionContext): boolean => !ctx.isIdle();
 
+  // Pi does not say whether the run in flight is being aborted: its signal
+  // shows an Esc during a turn, and the loop remembers its own aborts.
+  const isAborting = (ctx: ExtensionContext): boolean =>
+    isBusy(ctx) && (getRuntime(ctx).abortRequested || ctx.signal?.aborted === true);
+
   const failureStreakOf = (runtime: AutoresearchRuntime): number =>
     countConsecutiveDiscardOrCrashResults(runtime.state);
 
@@ -1318,6 +1326,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   const perform = (ctx: ExtensionContext, effect: loop.Effect): Reply | Promise<Reply> => {
     switch (effect.type) {
       case "abort":
+        getRuntime(ctx).abortRequested = isBusy(ctx);
         ctx.abort();
         return;
       case "record":
@@ -1338,6 +1347,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         return {
           type: "session_reloaded",
           busy: isBusy(ctx),
+          aborting: isAborting(ctx),
           failureStreak: failureStreakOf(getRuntime(ctx)),
           atTurnEnd: effect.atTurnEnd,
         };
@@ -1774,7 +1784,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     /^<skill\s+name=["']autoresearch-create["'](?:\s|>)/.test(text.trim());
 
   pi.on("input", async (event, ctx) => {
-    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx) });
+    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx), aborting: isAborting(ctx) });
   });
 
   pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
@@ -1862,6 +1872,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (event, ctx) => {
     await dispatch(ctx, { type: "agent_settled", aborted: event.aborted });
+    getRuntime(ctx).abortRequested = false;
     if (overlayTui) overlayTui.requestRender();
   });
 
@@ -1872,7 +1883,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     // Also handle callers that already expanded the skill before delivery.
     const prompt = event.prompt ?? "";
     if (isCreateSkillRequest(prompt) || isExpandedCreateSkill(prompt)) {
-      await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx) });
+      await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx), aborting: isAborting(ctx) });
     }
     await dispatch(ctx, filesObserved(ctx, false));
     const runtime = getRuntime(ctx);
@@ -3434,6 +3445,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const resume = command === "resume";
       await dispatch(ctx, {
         type: "start_requested",
+        aborting: isAborting(ctx),
         resume,
         resumable: playbook || hasSessionLog(ctx),
         playbook,

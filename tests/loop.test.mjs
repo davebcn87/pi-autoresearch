@@ -9,7 +9,7 @@ const turnEnd = (over = {}) => ({
 const beforeSettle = (over = {}) => ({ type: "agent_before_settle", outcome: "completed", failureStreak: 0, playbook: false, ...over });
 const logged = (over = {}) => ({ type: "experiment_logged", limitReached: false, playbook: false, ...over });
 const compact = (over = {}) => ({ type: "session_compact", reason: "threshold", willRetry: false, idle: false, ...over });
-const start = (over = {}) => ({ type: "start_requested", resume: false, resumable: true, playbook: true, goal: "", ...over });
+const start = (over = {}) => ({ type: "start_requested", aborting: false, resume: false, resumable: true, playbook: true, goal: "", ...over });
 const settled = (aborted) => ({ type: "agent_settled", aborted });
 const AGENT_START = { type: "agent_start" };
 
@@ -151,6 +151,18 @@ test("Esc latches a pause before work, after a logged experiment, and during a p
   }
 });
 
+test("starting while a run is still being aborted sticks, and the kickoff waits for it to settle", () => {
+  // Found by TLC (StartSticks): off, then on again before the aborted run settled, left the loop paused.
+  const stoppingState = step(running(), { type: "off_requested", busy: true, playbook: false })[0];
+  const [restarted, effects] = step(stoppingState, start({ aborting: true }));
+  assert.deepEqual(types(effects), ["record", "notify", "await_idle", "kickoff"]);
+  const [afterSettle, none] = step(restarted, settled(true));
+  assert.equal(afterSettle.phase, "idle");
+  assert.deepEqual(none, []);
+  // The next Esc is the user's, and pauses.
+  assert.equal(run([AGENT_START, settled(true)], afterSettle).state.phase, "paused");
+});
+
 test("Pi's own retries keep the run's work; only exhausted recovery pauses", () => {
   const state = running(logged(), AGENT_START);
   assert.equal(step(state, beforeSettle())[1][0].type, "continue");
@@ -194,7 +206,7 @@ test("session files: appearing recovers the mode, disappearing stops it", () => 
   const seen = { type: "files_observed", present: true, mode: "on", atTurnEnd: true };
   const [waiting, reload] = step(init(), seen);
   assert.deepEqual(reload, [{ type: "reload_session", atTurnEnd: true }]);
-  const [state, effects] = step(waiting, { type: "session_reloaded", busy: true, failureStreak: 0, atTurnEnd: true });
+  const [state, effects] = step(waiting, { type: "session_reloaded", busy: true, aborting: false, failureStreak: 0, atTurnEnd: true });
   assert.equal(state.phase, "running");
   assert.deepEqual(types(effects), ["record", "notify", "repair_turn"]);
   assert.deepEqual(step(state, seen)[1], [], "recover only once");
@@ -236,7 +248,7 @@ test("random event sequences keep the machine's invariants", () => {
   const events = [
     () => ({ type: "session_restored", mode: pick(["on", "paused", "off"]), files: bool() }),
     () => ({ type: "files_observed", present: bool(), mode: pick(["on", "paused", "off"]), atTurnEnd: bool() }),
-    () => ({ type: "session_reloaded", busy: bool(), failureStreak: streak(), atTurnEnd: bool() }),
+    () => ({ type: "session_reloaded", busy: bool(), aborting: bool(), failureStreak: streak(), atTurnEnd: bool() }),
     () => AGENT_START,
     () => turnEnd({ outcome: outcome(), compactEvery: pick([null, 1, 2]), contextOverLimit: bool(), failureStreak: streak(), playbook: bool() }),
     () => beforeSettle({ outcome: outcome(), failureStreak: streak(), playbook: bool() }),
@@ -245,8 +257,8 @@ test("random event sequences keep the machine's invariants", () => {
     () => ({ type: "session_compact_failed" }),
     () => ({ type: "experiment_initialized", reinit: bool() }),
     () => logged({ limitReached: rand() > 0.85, playbook: bool() }),
-    () => ({ type: "create_skill_invoked", busy: bool() }),
-    () => start({ resume: bool(), resumable: bool(), playbook: bool() }),
+    () => ({ type: "create_skill_invoked", busy: bool(), aborting: bool() }),
+    () => start({ aborting: bool(), resume: bool(), resumable: bool(), playbook: bool() }),
     () => ({ type: "pause_requested", busy: bool() }),
     () => ({ type: "off_requested", busy: bool(), playbook: bool() }),
     () => ({ type: "clear_requested", busy: bool(), playbook: bool() }),
@@ -267,6 +279,7 @@ test("random event sequences keep the machine's invariants", () => {
       if ("outcome" in event && event.outcome !== "completed") assert.equal(continued, false);
       if ("failureStreak" in event && event.failureStreak > LIMITS.failureStreak) assert.equal(continued, false);
       if (event.type === "agent_settled") assert.ok(next.phase !== "running" && next.phase !== "stopping");
+      if (event.type === "agent_settled" && isOn(next)) assert.equal(next.staleAbort, false);
       if (next.phase === "paused" && isOn(state) && event.type !== "session_restored") assert.ok(effects.some((e) => e.type === "record" && e.mode === "paused"), "every pause is recorded");
       state = next;
     }

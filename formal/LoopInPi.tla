@@ -61,14 +61,15 @@ Takes(r, e) ==
     /\ sent' = e
     /\ record' = RecordedAfter(r.fx)
     /\ own' = (own /\ ~(~IsOn(loop) /\ IsOn(r.state)))
-    /\ stolen' = (stolen \/ (e.type = "agent_settled" /\ e.aborted /\ IsOn(loop) /\ ~own))
+    /\ stolen' = (stolen \/ (e.type = "agent_settled" /\ e.aborted /\ IsOn(loop) /\ ~IsOn(r.state) /\ ~own))
 
 Aborting(r) == abort \/ (Busy /\ Has(r.fx, "abort"))
 
 FilesEvent(atTurnEnd) ==
     [type |-> "files_observed", present |-> Files, mode |-> RestoredMode, atTurnEnd |-> atTurnEnd]
 ReloadReply(streak, atTurnEnd) ==
-    [type |-> "session_reloaded", busy |-> TRUE, failureStreak |-> streak, atTurnEnd |-> atTurnEnd]
+    [type |-> "session_reloaded", busy |-> TRUE, aborting |-> abort, failureStreak |-> streak,
+     atTurnEnd |-> atTurnEnd]
 
 ----------------------------------------------------------------------------
 Init ==
@@ -193,7 +194,7 @@ Settled ==
        \/ abort /\ pi \in {"launch", "ended", "failed"}
     /\ LET e == [type |-> "agent_settled", aborted |-> abort] IN Takes(Step(loop, e), e)
     /\ pi' = "idle" /\ abort' = FALSE /\ turnLogged' = FALSE
-    /\ halted' = (halted \/ (abort /\ IsOn(loop)))
+    /\ halted' = (halted \/ (abort /\ IsOn(loop) /\ own))
     /\ UNCHANGED <<tool, playbook, log, dirty, observed>>
 
 ----------------------------------------------------------------------------
@@ -221,10 +222,11 @@ Finalize == \E logged \in BOOLEAN :
     /\ Command([type |-> "finalize_requested", busy |-> Busy, logged |-> logged, playbook |-> playbook],
                halted \/ logged \/ playbook)
 Start    == \E resume \in BOOLEAN :
-    Command([type |-> "start_requested", resume |-> resume, resumable |-> Files,
+    Command([type |-> "start_requested", aborting |-> abort, resume |-> resume, resumable |-> Files,
              playbook |-> playbook, goal |-> "goal"],
             halted /\ resume /\ ~Files)
-CreateSkill == Command([type |-> "create_skill_invoked", busy |-> Busy], halted /\ loop.phase = "stopping")
+CreateSkill == Command([type |-> "create_skill_invoked", busy |-> Busy, aborting |-> abort],
+                       halted /\ loop.phase = "stopping")
 
 \* The create skill, the agent or the user writes the playbook; anyone can delete .auto.
 WritePlaybook ==

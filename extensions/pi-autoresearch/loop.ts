@@ -37,12 +37,16 @@ export type State =
   | { readonly phase: "stopping"; readonly filesSeen: boolean }
   /** Off for now, visibly, until the user resumes. */
   | { readonly phase: "paused"; readonly filesSeen: boolean; readonly counts: Counts }
-  /** On. `running` while the loop believes a Pi run is in flight; `compacted` once Pi auto-compacted during it. */
+  /**
+   * On. `running` while the loop believes a Pi run is in flight; `compacted` once Pi auto-compacted during it;
+   * `staleAbort` when it was turned on while a run was already being aborted, whose settling is not a pause.
+   */
   | {
       readonly phase: "idle" | "running";
       readonly filesSeen: boolean;
       readonly counts: Counts;
       readonly compacted: boolean;
+      readonly staleAbort: boolean;
     };
 
 type Engaged = Extract<State, { phase: "idle" | "running" }>;
@@ -69,7 +73,13 @@ export type Event =
   /** `mode` is what a reload would restore right now, from the recorded decision and the files. */
   | { readonly type: "files_observed"; readonly present: boolean; readonly mode: Mode; readonly atTurnEnd: boolean }
   /** The reply to `reload_session`. */
-  | { readonly type: "session_reloaded"; readonly busy: boolean; readonly failureStreak: number; readonly atTurnEnd: boolean }
+  | {
+      readonly type: "session_reloaded";
+      readonly busy: boolean;
+      readonly aborting: boolean;
+      readonly failureStreak: number;
+      readonly atTurnEnd: boolean;
+    }
   // Pi's run.
   | { readonly type: "agent_start" }
   | {
@@ -93,9 +103,11 @@ export type Event =
   | { readonly type: "experiment_initialized"; readonly reinit: boolean }
   | { readonly type: "experiment_logged"; readonly limitReached: boolean; readonly playbook: boolean }
   // The user.
-  | { readonly type: "create_skill_invoked"; readonly busy: boolean }
+  | { readonly type: "create_skill_invoked"; readonly busy: boolean; readonly aborting: boolean }
   | {
       readonly type: "start_requested";
+      /** The run in flight is already being aborted. */
+      readonly aborting: boolean;
       readonly resume: boolean;
       readonly resumable: boolean;
       readonly playbook: boolean;
@@ -185,12 +197,14 @@ type Seen = { readonly filesSeen: boolean };
 const off = (s: Seen): State => ({ phase: "off", filesSeen: s.filesSeen });
 const stopping = (s: Seen): State => ({ phase: "stopping", filesSeen: s.filesSeen });
 const paused = (s: Seen, counts: Counts): State => ({ phase: "paused", filesSeen: s.filesSeen, counts });
-const engaged = (phase: Engaged["phase"], s: Seen, counts: Counts, compacted: boolean): State => ({
-  phase,
-  filesSeen: s.filesSeen,
-  counts,
-  compacted,
-});
+/** `staleAbort` is carried from an engaged state unless given. */
+const engaged = (
+  phase: Engaged["phase"],
+  s: Seen | State,
+  counts: Counts,
+  compacted: boolean,
+  staleAbort: boolean = "staleAbort" in s && s.staleAbort,
+): State => ({ phase, filesSeen: s.filesSeen, counts, compacted, staleAbort });
 
 const countsOf = (state: State): Counts =>
   state.phase === "off" || state.phase === "stopping" ? ZERO : state.counts;
@@ -214,7 +228,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       case "files_observed":
         return filesObserved(state, event.present, event.mode, event.atTurnEnd);
       case "session_reloaded":
-        return reloaded(state, event.busy, event.failureStreak, event.atTurnEnd);
+        return reloaded(state, event);
       case "agent_start":
         return isOn(state) ? stay({ ...state, phase: "running" }) : stay(state);
       case "turn_end":
@@ -232,7 +246,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       case "experiment_logged":
         return logged(state, event.limitReached, event.playbook);
       case "create_skill_invoked":
-        return createSkillInvoked(state, event.busy);
+        return createSkillInvoked(state, event.busy, event.aborting);
       case "start_requested":
         return startRequested(state, event);
       case "pause_requested":
@@ -277,13 +291,14 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     return [seen, [{ type: "reload_session", atTurnEnd }]];
   }
 
-  function reloaded(state: State, busy: boolean, failureStreak: number, atTurnEnd: boolean): Transition {
+  function reloaded(state: State, event: Extract<Event, { type: "session_reloaded" }>): Transition {
+    const { busy, aborting, failureStreak, atTurnEnd } = event;
     if (state.phase !== "off") return stay(state);
     // One repair turn, not a fake logged experiment: the chat-only gate still
     // decides every continuation after it.
     const repair = atTurnEnd && causeToStop(ZERO, failureStreak) === null;
     return [
-      engaged(busy ? "running" : "idle", state, ZERO, false),
+      engaged(busy ? "running" : "idle", state, ZERO, false, aborting),
       [record("on"), notify("recovered"), ...(repair ? [{ type: "repair_turn" } as const] : [])],
     ];
   }
@@ -347,8 +362,9 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     const counts: Counts = { ...state.counts, logged: false };
     if (state.phase === "paused") return stay(paused(state, counts));
     // Esc is a pause, not a failed iteration: nothing restarts until the user says so.
-    if (aborted) return [paused(state, counts), [record("paused")]];
-    return stay(engaged("idle", state, counts, false));
+    // An abort from before the loop was turned on is not that Esc.
+    if (aborted && !state.staleAbort) return [paused(state, counts), [record("paused")]];
+    return stay(engaged("idle", state, counts, false, false));
   }
 
   function compactedBy(state: State, event: Extract<Event, { type: "session_compact" }>): Transition {
@@ -396,10 +412,10 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
 
   // --- the user ----------------------------------------------------------
 
-  function createSkillInvoked(state: State, busy: boolean): Transition {
+  function createSkillInvoked(state: State, busy: boolean, aborting: boolean): Transition {
     if (isOn(state) || state.phase === "stopping") return stay(state);
     return [
-      engaged(busy ? "running" : "idle", state, { ...countsOf(state), resumes: 0 }, false),
+      engaged(busy ? "running" : "idle", state, { ...countsOf(state), resumes: 0 }, false, aborting),
       [record("on"), notify("create_skill_started")],
     ];
   }
@@ -407,11 +423,13 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   function startRequested(state: State, event: Extract<Event, { type: "start_requested" }>): Transition {
     if (event.resume && !event.resumable) return [state, [notify("nothing_to_resume")]];
     if (isOn(state)) return [state, [notify("already_active")]];
+    // An aborted run never drains its queue: the kickoff waits for it to settle.
     return [
-      engaged("idle", state, { ...countsOf(state), resumes: 0 }, false),
+      engaged("idle", state, { ...countsOf(state), resumes: 0 }, false, event.aborting),
       [
         record("on"),
         notify(event.playbook ? "started_with_playbook" : "started_with_create_skill"),
+        ...(event.aborting ? [{ type: "await_idle" } as const] : []),
         { type: "kickoff", playbook: event.playbook, goal: event.goal },
       ],
     ];

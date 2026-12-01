@@ -25,8 +25,12 @@ IsOn(s) == s.phase \in {"idle", "running"}
 Off(s)      == [phase |-> "off", filesSeen |-> s.filesSeen]
 Stopping(s) == [phase |-> "stopping", filesSeen |-> s.filesSeen]
 Paused(s, counts) == [phase |-> "paused", filesSeen |-> s.filesSeen, counts |-> counts]
+EngagedWith(phase, s, counts, compacted, staleAbort) ==
+    [phase |-> phase, filesSeen |-> s.filesSeen, counts |-> counts, compacted |-> compacted,
+     staleAbort |-> staleAbort]
+\* staleAbort is carried from an engaged state.
 Engaged(phase, s, counts, compacted) ==
-    [phase |-> phase, filesSeen |-> s.filesSeen, counts |-> counts, compacted |-> compacted]
+    EngagedWith(phase, s, counts, compacted, IF IsOn(s) THEN s.staleAbort ELSE FALSE)
 
 CountsOf(s) == IF s.phase \in {"off", "stopping"} THEN Zero ELSE s.counts
 
@@ -68,7 +72,7 @@ Stopped(cause) == [type |-> "notify_stopped", limit |-> cause.limit, count |-> c
 
 OnRestored(s, e) ==
     LET seen == [filesSeen |-> s.filesSeen \/ e.files] IN
-    CASE e.mode = "on"     -> Stay(Engaged("idle", seen, Zero, FALSE))
+    CASE e.mode = "on"     -> Stay(EngagedWith("idle", seen, Zero, FALSE, FALSE))
       [] e.mode = "paused" -> Stay(Paused(seen, Zero))
       [] OTHER             -> Stay(Off(seen))
 
@@ -87,7 +91,7 @@ OnFilesObserved(s, e) ==
 OnReloaded(s, e) ==
     IF s.phase # "off" THEN Stay(s)
     ELSE LET repair == e.atTurnEnd /\ StopCause(0, e.failureStreak) = NoCause IN
-         To(Engaged(IF e.busy THEN "running" ELSE "idle", s, Zero, FALSE),
+         To(EngagedWith(IF e.busy THEN "running" ELSE "idle", s, Zero, FALSE, e.aborting),
             <<Record("on"), Notify("recovered")>> \o (IF repair THEN <<RepairTurn>> ELSE <<>>))
 
 ----------------------------------------------------------------------------
@@ -133,15 +137,16 @@ OnBeforeSettle(s, e) ==
               ELSE To(Engaged("running", s, [counts EXCEPT !.resumes = turn], FALSE),
                       <<Continue(turn, FALSE, s.compacted)>>)
 
-\* Esc is a pause: nothing restarts until the user says so.
+\* Esc is a pause: nothing restarts until the user says so. An abort from before
+\* the loop was turned on is not that Esc.
 OnSettled(s, e) ==
     CASE s.phase = "off"      -> Stay(s)
       [] s.phase = "stopping" -> Stay(Off(s))
       [] OTHER ->
          LET counts == [s.counts EXCEPT !.logged = FALSE] IN
          IF s.phase = "paused" THEN Stay(Paused(s, counts))
-         ELSE IF e.aborted THEN To(Paused(s, counts), <<Record("paused")>>)
-         ELSE Stay(Engaged("idle", s, counts, FALSE))
+         ELSE IF e.aborted /\ ~s.staleAbort THEN To(Paused(s, counts), <<Record("paused")>>)
+         ELSE Stay(EngagedWith("idle", s, counts, FALSE, FALSE))
 
 OnCompacted(s, e) ==
     IF s.phase \in {"off", "stopping"} THEN Stay(s)
@@ -182,16 +187,19 @@ OnLogged(s, e) ==
 
 OnCreateSkill(s, e) ==
     IF IsOn(s) \/ s.phase = "stopping" THEN Stay(s)
-    ELSE To(Engaged(IF e.busy THEN "running" ELSE "idle", s, [CountsOf(s) EXCEPT !.resumes = 0], FALSE),
+    ELSE To(EngagedWith(IF e.busy THEN "running" ELSE "idle", s, [CountsOf(s) EXCEPT !.resumes = 0],
+                        FALSE, e.aborting),
             <<Record("on"), Notify("create_skill_started")>>)
 
 OnStart(s, e) ==
     IF e.resume /\ ~e.resumable THEN To(s, <<Notify("nothing_to_resume")>>)
     ELSE IF IsOn(s) THEN To(s, <<Notify("already_active")>>)
-    ELSE To(Engaged("idle", s, [CountsOf(s) EXCEPT !.resumes = 0], FALSE),
+    \* An aborted run never drains its queue: the kickoff waits for it to settle.
+    ELSE To(EngagedWith("idle", s, [CountsOf(s) EXCEPT !.resumes = 0], FALSE, e.aborting),
             <<Record("on"),
-              Notify(IF e.playbook THEN "started_with_playbook" ELSE "started_with_create_skill"),
-              Kickoff(e.playbook, e.goal)>>)
+              Notify(IF e.playbook THEN "started_with_playbook" ELSE "started_with_create_skill")>>
+            \o (IF e.aborting THEN <<AwaitIdle>> ELSE <<>>)
+            \o <<Kickoff(e.playbook, e.goal)>>)
 
 AbortIfRunning(s, busy) == IF busy \/ s.phase = "running" THEN <<Abort>> ELSE <<>>
 
@@ -260,7 +268,8 @@ CountsSet == [logged : BOOLEAN, sinceCompaction : 0..MaxSinceCompaction,
 States ==
          [phase : {"off", "stopping"}, filesSeen : BOOLEAN]
     \cup [phase : {"paused"}, filesSeen : BOOLEAN, counts : CountsSet]
-    \cup [phase : {"idle", "running"}, filesSeen : BOOLEAN, counts : CountsSet, compacted : BOOLEAN]
+    \cup [phase : {"idle", "running"}, filesSeen : BOOLEAN, counts : CountsSet, compacted : BOOLEAN,
+          staleAbort : BOOLEAN]
 
 Outcomes == {"completed", "aborted", "error"}
 Streaks  == {0, FailureLimit + 1}
@@ -268,7 +277,8 @@ Streaks  == {0, FailureLimit + 1}
 Events ==
          [type : {"session_restored"}, mode : {"on", "paused", "off"}, files : BOOLEAN]
     \cup [type : {"files_observed"}, present : BOOLEAN, mode : {"on", "paused", "off"}, atTurnEnd : BOOLEAN]
-    \cup [type : {"session_reloaded"}, busy : BOOLEAN, failureStreak : Streaks, atTurnEnd : BOOLEAN]
+    \cup [type : {"session_reloaded"}, busy : BOOLEAN, aborting : BOOLEAN, failureStreak : Streaks,
+          atTurnEnd : BOOLEAN]
     \cup [type : {"agent_start"}]
     \cup [type : {"turn_end"}, outcome : Outcomes, compactEvery : {0, CompactEvery},
           contextOverLimit : BOOLEAN, failureStreak : Streaks, playbook : BOOLEAN]
@@ -279,8 +289,8 @@ Events ==
     \cup [type : {"session_compact_failed"}]
     \cup [type : {"experiment_initialized"}, reinit : BOOLEAN]
     \cup [type : {"experiment_logged"}, limitReached : BOOLEAN, playbook : BOOLEAN]
-    \cup [type : {"create_skill_invoked"}, busy : BOOLEAN]
-    \cup [type : {"start_requested"}, resume : BOOLEAN, resumable : BOOLEAN, playbook : BOOLEAN,
+    \cup [type : {"create_skill_invoked"}, busy : BOOLEAN, aborting : BOOLEAN]
+    \cup [type : {"start_requested"}, aborting : BOOLEAN, resume : BOOLEAN, resumable : BOOLEAN, playbook : BOOLEAN,
           goal : {"goal"}]
     \cup [type : {"pause_requested"}, busy : BOOLEAN]
     \cup [type : {"off_requested"}, busy : BOOLEAN, playbook : BOOLEAN]
