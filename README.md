@@ -452,7 +452,7 @@ pnpm test     # unit tests, including the check of the loop against its model
 pnpm model    # TLC checks the loop's TLA+ model and saves the table the tests use (Java 11+)
 ```
 
-The loop's lifecycle is one pure function in `extensions/pi-autoresearch/loop.ts`, modelled in `formal/`. [`formal/README.md`](formal/README.md) explains how the two are kept together and how to change the loop.
+The loop's lifecycle is one pure function in `extensions/pi-autoresearch/loop.ts`, modelled in `formal/`. [`formal/README.md`](formal/README.md) explains how the two are kept together, how to change the loop, and how to diagnose a session from a journal (`PI_AUTORESEARCH_TRACE`, `pnpm trace`).
 
 ## License
 

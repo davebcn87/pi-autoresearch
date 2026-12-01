@@ -49,10 +49,21 @@ pnpm test     # includes the row-by-row test, which needs no Java
 
 Never weaken a promise to make a check pass. If the model and the code disagree, one of them is wrong.
 
+## Diagnosing a session
+
+```sh
+PI_AUTORESEARCH_TRACE=/tmp/loop.jsonl pi      # reproduce the problem
+pnpm trace /tmp/loop.jsonl                    # the loop's story, one step per line
+```
+
+Every step appends one line: the event, the state before and after, the effects. Because `step` is pure, that file is a full reproduction. `pnpm trace` prints it as a timeline and runs each step again through today's `step`, marking any whose outcome differs.
+
+When the timeline shows the loop doing what the code says but not what you wanted, either Pi did something the model's world cannot (compare the order of events with the actions in `LoopInPi.tla`, and let its world take the step you saw), or the promise is missing (add it as an invariant). Then run `pnpm model`: TLC shows whether a promise breaks.
+
 ## What the model leaves out
 
 - **What the experiments are.** Metrics, keep or discard, git: the model only knows that an experiment was logged, and whether a limit was reached.
 - **Real sizes.** It counts to 2 where the code counts to 200. A limit of 2 takes the same paths.
 - **A redirected `workingDir`** (`SameCwd = FALSE`), **navigating the session tree to before a recorded decision**, and **hook output**.
-- **Our picture of Pi can go out of date, and `pnpm test` will not notice.** `Loop.tla` cannot drift from the code: the row-by-row test fails the moment they disagree. `LoopInPi.tla` is different. It is what we believe about Pi 1.7, read from its `agent-session.js`, and nothing in this repository holds it to the real thing yet.
+- **Our picture of Pi can go out of date, and `pnpm test` will not notice.** `Loop.tla` cannot drift from the code: the row-by-row test fails the moment they disagree. `LoopInPi.tla` is different. It is what we believe about Pi 1.7, read from its `agent-session.js`, and nothing in this repository holds it to the real thing. A journal from a real session is the evidence to compare it with, by hand.
 - **An Esc between two low-level runs.** Pi does not tell extensions that an abort was requested, so a loop started in that window can still be paused when the run settles.
