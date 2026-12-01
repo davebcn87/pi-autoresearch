@@ -17,6 +17,7 @@ export interface AutoresearchRunEntry extends JsonlEntry {
 export interface ReconstructedMetricDef {
   name: string;
   unit: string;
+  direction?: "lower" | "higher";
 }
 
 export interface ReconstructedRun {

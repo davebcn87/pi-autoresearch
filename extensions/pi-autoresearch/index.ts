@@ -52,6 +52,8 @@ import {
   firstSuccessfulRun,
   firstComparableBaseline,
 } from "./jsonl.ts";
+import { resolveSecondaryDirection, projectLog } from "./projection.ts";
+export { resolveSecondaryDirection, projectLog };
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
 import {
   autoresearchSummaryPathsFor,
@@ -445,24 +447,6 @@ function isBetter(
   direction: "lower" | "higher"
 ): boolean {
   return direction === "lower" ? current < best : current > best;
-}
-
-const HIGHER_IS_BETTER_RE =
-  /(^|[_\-.])(tps|tok_?s|throughput|ops|qps|rps|fps|bw|bandwidth|gbps|gbs|tbs|hit_?rate|accept(ance)?|acc(uracy)?|score|f1|pass_?rate|speedup|util(ization)?)($|[_\-.])|tok\/s/i;
-const LOWER_IS_BETTER_RE =
-  /(^|[_\-.])(us|ms|sec|s|latency|lat|ttft|itl|tpot|time|duration|kb|mb|gb|mib|gib|bytes|mem|vram|hbm|rss|spill(s)?|stall(s)?|loss|err(or)?|ppl|perplexity|brier|kl)($|[_\-.])|µs/i;
-
-export function resolveSecondaryDirection(
-  sm: Pick<MetricDef, "name" | "unit" | "direction">,
-  fallback: "lower" | "higher"
-): "lower" | "higher" {
-  if (sm.direction === "lower" || sm.direction === "higher") {
-    return sm.direction;
-  }
-  const haystack = `${sm.name} ${sm.unit}`.trim();
-  if (HIGHER_IS_BETTER_RE.test(haystack)) return "higher";
-  if (LOWER_IS_BETTER_RE.test(haystack)) return "lower";
-  return fallback;
 }
 
 /** Compute the median of a numeric array (returns 0 for empty arrays) */
