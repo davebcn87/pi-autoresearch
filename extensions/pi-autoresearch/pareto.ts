@@ -1,17 +1,24 @@
 /**
- * Prototype multi-objective Pareto frontier engine over `.auto/log.jsonl` runs.
+ * Multi-objective optimization engine over `.auto/log.jsonl` / Pi session runs.
  *
- * Pure and dependency-free so `projection.ts`, `run_experiment`, TUI widgets,
- * and `tips.ts` can all share one exact dominance definition.
+ * Supports two live-switchable selection strategies:
+ * - `"geomean"` (default): Weighted geometric-mean Pareto knee (scale-invariant
+ *   Nash bargaining score). Naturally penalizes cliffs (e.g. -50% requires +100%
+ *   elsewhere) and always selects a point on the true Pareto frontier.
+ * - `"pareto"`: Full non-dominated Pareto frontier with convention-named
+ *   `autoresearch/frontier/run-<N>` git branches and ε-dominance noise guards.
  */
 
 export type Direction = "lower" | "higher";
+export type SelectionStrategy = "geomean" | "pareto";
 
 export interface ObjectiveDef {
   name: string;
   unit?: string;
   direction: Direction;
-  /** Optional minimum relative improvement (%) to prevent noise-driven frontier bloat. */
+  /** Relative importance weight in geomean mode (default 1.0). */
+  weight?: number;
+  /** Optional minimum relative improvement (%) to prevent noise-driven keeps. */
   minDeltaPercent?: number;
 }
 
@@ -30,17 +37,30 @@ export interface ParetoFrontier {
   champions: Record<string, CandidatePoint>;
 }
 
-export const FRONTIER_BRANCH_PREFIX = "autoresearch/frontier/run-";
-
-export function frontierBranchName(run: number): string {
-  return `${FRONTIER_BRANCH_PREFIX}${run}`;
-}
-
 export interface CrossoverSuggestion {
   left: CandidatePoint;
   leftObjective: string;
   right: CandidatePoint;
   rightObjective: string;
+}
+
+export interface GeoMeanScore {
+  /** Weighted geometric mean ratio vs baseline (1.0 = equal to baseline). */
+  ratio: number;
+  /** Overall percentage improvement vs baseline: (ratio - 1) * 100. */
+  deltaPct: number;
+  /** Per-objective signed % change in natural direction (positive = better). */
+  perObjectiveGainPct: Record<string, number>;
+  /** Raw signed % change: ((val - base) / |base|) * 100. */
+  perObjectiveRawPct: Record<string, number>;
+  /** Objectives that regressed worse than maxRegressionPercent, if configured. */
+  violatedFloors: Array<{ name: string; regressionPct: number }>;
+}
+
+export const FRONTIER_BRANCH_PREFIX = "autoresearch/frontier/run-";
+
+export function frontierBranchName(run: number): string {
+  return `${FRONTIER_BRANCH_PREFIX}${run}`;
 }
 
 function isStrictlyBetter(a: number, b: number, dir: Direction): boolean {
@@ -52,9 +72,158 @@ function isAtLeastAsGood(a: number, b: number, dir: Direction): boolean {
 }
 
 /**
- * Returns true iff candidate `a` Pareto-dominates `b`:
- * `a` is at least as good as `b` on every objective and strictly better on at least one.
+ * Validate that all objectives are finite — and strictly > 0 for `higher` objectives
+ * (preventing broken harness zeros like `prefill_tps=0` from anchoring the frontier/baseline).
  */
+export function hasValidObjectives(
+  values: Record<string, number>,
+  objectives: readonly ObjectiveDef[],
+): boolean {
+  return objectives.every((o) => {
+    const v = values[o.name];
+    if (!Number.isFinite(v)) return false;
+    if (o.direction === "higher" && v <= 0) return false;
+    if (o.direction === "lower" && v < 0) return false;
+    return true;
+  });
+}
+
+/**
+ * Compute scale-invariant weighted geometric-mean score vs baseline:
+ *   ratio = exp(sum(w_i * ln(r_i)) / sum(w_i))
+ * where r_i = val_i / base_i (higher) or base_i / val_i (lower).
+ */
+export function computeGeoMeanScore(
+  candidate: Record<string, number>,
+  baseline: Record<string, number>,
+  objectives: readonly ObjectiveDef[],
+  maxRegressionPercent?: number | null,
+): GeoMeanScore | null {
+  if (!hasValidObjectives(candidate, objectives) || !hasValidObjectives(baseline, objectives)) {
+    return null;
+  }
+
+  let weightSum = 0;
+  let logSum = 0;
+  const perObjectiveGainPct: Record<string, number> = {};
+  const perObjectiveRawPct: Record<string, number> = {};
+  const violatedFloors: Array<{ name: string; regressionPct: number }> = [];
+
+  for (const obj of objectives) {
+    const vc = candidate[obj.name];
+    const vb = baseline[obj.name];
+    if (vc <= 0 || vb <= 0) return null;
+    const w = typeof obj.weight === "number" && Number.isFinite(obj.weight) && obj.weight > 0 ? obj.weight : 1;
+    const r = obj.direction === "higher" ? vc / vb : vb / vc;
+    weightSum += w;
+    logSum += w * Math.log(r);
+
+    const rawPct = ((vc - vb) / Math.abs(vb)) * 100;
+    const gainPct = (r - 1) * 100;
+    perObjectiveRawPct[obj.name] = rawPct;
+    perObjectiveGainPct[obj.name] = gainPct;
+
+    if (typeof maxRegressionPercent === "number" && maxRegressionPercent > 0) {
+      const regressionPct = (1 - r) * 100;
+      if (regressionPct > maxRegressionPercent) {
+        violatedFloors.push({ name: obj.name, regressionPct });
+      }
+    }
+  }
+
+  if (weightSum <= 0) return null;
+  const ratio = Math.exp(logSum / weightSum);
+  return {
+    ratio,
+    deltaPct: (ratio - 1) * 100,
+    perObjectiveGainPct,
+    perObjectiveRawPct,
+    violatedFloors,
+  };
+}
+
+export function findValidBaseline(
+  candidates: readonly CandidatePoint[],
+  objectives: readonly ObjectiveDef[],
+): CandidatePoint | null {
+  return candidates.find((c) => hasValidObjectives(c.values, objectives)) ?? null;
+}
+
+export function findGeoMeanBest(
+  candidates: readonly CandidatePoint[],
+  objectives: readonly ObjectiveDef[],
+  maxRegressionPercent?: number | null,
+): { baseline: CandidatePoint; best: CandidatePoint; score: GeoMeanScore } | null {
+  const baseline = findValidBaseline(candidates, objectives);
+  if (!baseline) return null;
+
+  let best = baseline;
+  let bestScore = computeGeoMeanScore(baseline.values, baseline.values, objectives, maxRegressionPercent);
+  if (!bestScore) return null;
+
+  for (const c of candidates) {
+    const sc = computeGeoMeanScore(c.values, baseline.values, objectives, maxRegressionPercent);
+    if (!sc || sc.violatedFloors.length > 0) continue;
+    if (sc.ratio > bestScore.ratio) {
+      best = c;
+      bestScore = sc;
+    }
+  }
+  return { baseline, best, score: bestScore };
+}
+
+export type GeoMeanVerdict =
+  | { status: "keep"; score: GeoMeanScore }
+  | { status: "discard"; score: GeoMeanScore | null; reason: string };
+
+export function classifyGeoMeanCandidate(
+  candidate: Record<string, number>,
+  existingKept: readonly CandidatePoint[],
+  objectives: readonly ObjectiveDef[],
+  maxRegressionPercent?: number | null,
+  keepOnTie: boolean = false,
+): GeoMeanVerdict {
+  if (!hasValidObjectives(candidate, objectives)) {
+    return { status: "discard", score: null, reason: "invalid or zero objective value" };
+  }
+  const bestSoFar = findGeoMeanBest(existingKept, objectives, maxRegressionPercent);
+  if (!bestSoFar) {
+    // First valid baseline!
+    const selfScore = computeGeoMeanScore(candidate, candidate, objectives, null)!;
+    return { status: "keep", score: selfScore };
+  }
+  const score = computeGeoMeanScore(candidate, bestSoFar.baseline.values, objectives, maxRegressionPercent);
+  if (!score) {
+    return { status: "discard", score: null, reason: "invalid objective ratio" };
+  }
+  if (score.violatedFloors.length > 0) {
+    const desc = score.violatedFloors
+      .map((f) => `${f.name} (-${f.regressionPct.toFixed(1)}%)`)
+      .join(", ");
+    return { status: "discard", score, reason: `exceeded max regression floor: ${desc}` };
+  }
+  const improvementPct = ((score.ratio / bestSoFar.score.ratio) - 1) * 100;
+  const minDelta = objectives.reduce((m, o) => Math.max(m, o.minDeltaPercent ?? 0), 0);
+  if (score.ratio > bestSoFar.score.ratio && (minDelta <= 0 || improvementPct >= minDelta)) {
+    return { status: "keep", score };
+  }
+  if (keepOnTie && Math.abs(improvementPct) < 1e-6) {
+    return { status: "keep", score };
+  }
+  return {
+    status: "discard",
+    score,
+    reason:
+      improvementPct > 0
+        ? `geo-mean gain +${improvementPct.toFixed(2)}% below min_delta_percent (${minDelta}%)`
+        : `geo-mean ${score.deltaPct >= 0 ? "+" : ""}${score.deltaPct.toFixed(1)}% did not beat best (${bestSoFar.score.deltaPct >= 0 ? "+" : ""}${bestSoFar.score.deltaPct.toFixed(1)}%)`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Full Pareto frontier mode
+// ---------------------------------------------------------------------------
+
 export function dominates(
   a: Record<string, number>,
   b: Record<string, number>,
@@ -71,10 +240,6 @@ export function dominates(
   return strictlyBetterOnOne;
 }
 
-function hasAllObjectives(values: Record<string, number>, objectives: readonly ObjectiveDef[]): boolean {
-  return objectives.every((o) => Number.isFinite(values[o.name]));
-}
-
 function isExactTie(
   a: Record<string, number>,
   b: Record<string, number>,
@@ -83,23 +248,11 @@ function isExactTie(
   return objectives.every((o) => a[o.name] === b[o.name]);
 }
 
-export type CandidateVerdict =
-  | { status: "keep"; dominatedRuns: number[] }
-  | { status: "discard"; dominatedBy: number[]; isTie: boolean };
-
-/**
- * Decide whether a new candidate advances the current Pareto frontier.
- * - Dominated by any existing frontier point -> `discard`
- * - Exact tie on all objectives with an existing frontier point -> `discard` (unless `keepOnTie`)
- * - Otherwise -> `keep`, returning any existing frontier runs now dominated by it.
- */
 function clearsNoiseMargin(
   candidate: Record<string, number>,
   existing: Record<string, number>,
   objectives: readonly ObjectiveDef[],
 ): boolean {
-  // True if candidate improves at least one objective beyond its minDeltaPercent threshold
-  // (when all minDeltaPercent are 0/undefined, any strict improvement qualifies).
   for (const obj of objectives) {
     const vc = candidate[obj.name];
     const ve = existing[obj.name];
@@ -113,13 +266,17 @@ function clearsNoiseMargin(
   return false;
 }
 
+export type CandidateVerdict =
+  | { status: "keep"; dominatedRuns: number[] }
+  | { status: "discard"; dominatedBy: number[]; isTie: boolean };
+
 export function classifyCandidate(
   candidate: Record<string, number>,
   currentFrontier: readonly CandidatePoint[],
   objectives: readonly ObjectiveDef[],
   keepOnTie: boolean = false,
 ): CandidateVerdict {
-  if (!hasAllObjectives(candidate, objectives)) {
+  if (!hasValidObjectives(candidate, objectives)) {
     return { status: "discard", dominatedBy: [], isTie: false };
   }
 
@@ -138,8 +295,6 @@ export function classifyCandidate(
     if (tied.length > 0) {
       return { status: "discard", dominatedBy: tied.map((t) => t.run), isTie: true };
     }
-    // Epsilon-dominance noise guard: if minDeltaPercent is configured on objectives,
-    // reject a new point that sits within the noise band of an existing frontier point.
     const hasNoiseMargin = objectives.some((o) => (o.minDeltaPercent ?? 0) > 0);
     if (hasNoiseMargin && currentFrontier.length > 0) {
       const withinNoiseOf = currentFrontier.filter(
@@ -157,7 +312,6 @@ export function classifyCandidate(
   return { status: "keep", dominatedRuns };
 }
 
-/** Fold an ordered sequence of valid candidates into the exact Pareto frontier. */
 export function computeParetoFrontier(
   candidates: readonly CandidatePoint[],
   objectives: readonly ObjectiveDef[],
@@ -165,7 +319,7 @@ export function computeParetoFrontier(
   let frontier: CandidatePoint[] = [];
 
   for (const c of candidates) {
-    if (!hasAllObjectives(c.values, objectives)) continue;
+    if (!hasValidObjectives(c.values, objectives)) continue;
     const verdict = classifyCandidate(c.values, frontier, objectives, false);
     if (verdict.status === "keep") {
       const pruned = new Set(verdict.dominatedRuns);
@@ -187,10 +341,6 @@ export function computeParetoFrontier(
   return { objectives: [...objectives], frontier, champions };
 }
 
-/**
- * Find two distinct frontier champions that each lead a different objective —
- * prime candidates for GEPA-style reflective crossover via `git diff`.
- */
 export function findCrossoverPair(pf: ParetoFrontier): CrossoverSuggestion | null {
   const entries = Object.entries(pf.champions);
   for (let i = 0; i < entries.length; i++) {

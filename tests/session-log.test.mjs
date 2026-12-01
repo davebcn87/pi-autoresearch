@@ -129,6 +129,7 @@ test("Pi-native logging keeps git log 100% pure code commits and survives fronti
     await tools.get("init_experiment").execute("init", {
       name: "Clean Git Pareto",
       metric_name: "c1_tps",
+      strategy: "pareto",
       objectives: [
         { name: "c1_tps", unit: "tok/s", direction: "higher" },
         { name: "ttft_ms", unit: "ms", direction: "lower" },

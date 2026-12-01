@@ -55,11 +55,17 @@ import {
 import { resolveSecondaryDirection, projectLog } from "./projection.ts";
 import {
   classifyCandidate,
+  classifyGeoMeanCandidate,
+  computeGeoMeanScore,
   computeParetoFrontier,
   findCrossoverPair,
+  findGeoMeanBest,
+  findValidBaseline,
   frontierBranchName,
+  hasValidObjectives,
   type CandidatePoint,
   type ObjectiveDef,
+  type SelectionStrategy,
 } from "./pareto.ts";
 import {
   DEFAULT_TIME_GOAL_SECONDS,
@@ -134,8 +140,12 @@ interface ExperimentState {
   bestDirection: "lower" | "higher";
   metricName: string;
   metricUnit: string;
-  /** Optional multi-objective Pareto definitions (length >= 2 enables Pareto frontier mode) */
+  /** Optional multi-objective Pareto definitions (length >= 2 enables multi-objective mode) */
   objectives: ObjectiveDef[];
+  /** Selection strategy in multi-objective mode: "geomean" (Pareto knee, default) or "pareto" (full frontier). */
+  selectionStrategy: SelectionStrategy;
+  /** Optional max regression % floor for any objective in geomean mode (null = disabled). */
+  maxRegressionPercent: number | null;
   /** Definitions for secondary metrics (order preserved) */
   secondaryMetrics: MetricDef[];
   name: string | null;
@@ -335,18 +345,29 @@ const InitParams = Type.Object({
         direction: StringEnum(["lower", "higher"] as const, {
           description: 'Whether "lower" or "higher" is better for this objective',
         }),
+        weight: Type.Optional(
+          Type.Number({
+            description: "Optional relative importance weight in geomean knee mode (default: 1.0).",
+          })
+        ),
         min_delta_percent: Type.Optional(
           Type.Number({
             description:
-              "Optional minimum relative improvement (%) required to join the frontier (ε-dominance noise guard).",
+              "Optional minimum relative improvement (%) required to keep (noise guard).",
           })
         ),
       }),
       {
         description:
-          "Optional list of 2+ co-equal objectives for multi-objective Pareto frontier mode (manages autoresearch/frontier/run-<N> git branches).",
+          "Optional list of 2+ co-equal objectives for multi-objective mode (default strategy: weighted geo-mean Pareto knee; live-configurable via /autoresearch config).",
       }
     )
+  ),
+  strategy: Type.Optional(
+    StringEnum(["geomean", "pareto"] as const, {
+      description:
+        'Selection strategy for 2+ objectives: "geomean" (weighted geometric-mean Pareto knee, default) or "pareto" (full non-dominated frontier with git branches). Can be changed mid-run via /autoresearch config.',
+    })
   ),
 });
 
@@ -569,6 +590,21 @@ interface AutoresearchConfig {
   compactAtTokens?: number | false;
   workingDir?: string;
   experimentTimeGoalSeconds?: number;
+  selectionStrategy?: SelectionStrategy;
+  /** Per-metric weights (0 = unselected monitor-only, >0 = active objective in knee/pareto calculation). */
+  objectiveWeights?: Record<string, number>;
+  /** Per-metric direction overrides ("higher" | "lower"). */
+  objectiveDirections?: Record<string, "lower" | "higher">;
+  maxRegressionPercent?: number | null;
+}
+
+function writeConfigPatch(cwd: string, patch: Partial<AutoresearchConfig>): AutoresearchConfig {
+  const configPath = autoresearchConfigPath(cwd);
+  ensureParentDir(configPath);
+  const current = readConfig(cwd);
+  const next: AutoresearchConfig = { ...current, ...patch };
+  fs.writeFileSync(configPath, JSON.stringify(next, null, 2) + "\n");
+  return next;
 }
 
 /** Read the config file (.auto/config.json, legacy autoresearch.config.json) from the given directory (always ctx.cwd) */
@@ -860,6 +896,8 @@ function createExperimentState(): ExperimentState {
     metricName: "metric",
     metricUnit: "",
     objectives: [],
+    selectionStrategy: "geomean",
+    maxRegressionPercent: null,
     secondaryMetrics: [],
     name: null,
     currentSegment: 0,
@@ -873,10 +911,82 @@ function createExperimentState(): ExperimentState {
 
 /** Refresh config-driven limits from .auto/config.json so live edits take effect immediately. */
 function refreshConfigLimits(cwd: string, state: ExperimentState): void {
+  const cfg = readConfig(cwd);
   state.maxExperiments = readMaxExperiments(cwd);
   state.compactEvery = readCompactEvery(cwd);
   state.compactAtPercent = readCompactAtPercent(cwd);
   state.compactAtTokens = readCompactAtTokens(cwd);
+  if (cfg.selectionStrategy === "geomean" || cfg.selectionStrategy === "pareto") {
+    state.selectionStrategy = cfg.selectionStrategy;
+  }
+  if (cfg.maxRegressionPercent === null) {
+    state.maxRegressionPercent = null;
+  } else if (typeof cfg.maxRegressionPercent === "number" && Number.isFinite(cfg.maxRegressionPercent) && cfg.maxRegressionPercent > 0) {
+    state.maxRegressionPercent = cfg.maxRegressionPercent;
+  }
+
+  // Apply per-metric direction overrides to primary, objectives, and secondary metrics
+  if (cfg.objectiveDirections && typeof cfg.objectiveDirections === "object") {
+    const primaryDir = cfg.objectiveDirections[state.metricName];
+    if (primaryDir === "lower" || primaryDir === "higher") state.bestDirection = primaryDir;
+    for (const sm of state.secondaryMetrics) {
+      const d = cfg.objectiveDirections[sm.name];
+      if (d === "lower" || d === "higher") sm.direction = d;
+    }
+  }
+
+  // Unified metric-weight model: any metric with weight > 0 becomes an active objective;
+  // weight === 0 unselects it back to monitor-only.
+  if (cfg.objectiveWeights && typeof cfg.objectiveWeights === "object") {
+    const known = new Map<string, ObjectiveDef>();
+    known.set(state.metricName, {
+      name: state.metricName,
+      unit: state.metricUnit,
+      direction: state.bestDirection,
+      weight: 1,
+    });
+    for (const obj of state.objectives) {
+      known.set(obj.name, { ...obj });
+    }
+    for (const sm of state.secondaryMetrics) {
+      if (!known.has(sm.name)) {
+        known.set(sm.name, {
+          name: sm.name,
+          unit: sm.unit,
+          direction: resolveSecondaryDirection(sm, state.bestDirection),
+          weight: 0,
+        });
+      }
+    }
+
+    const nextActive: ObjectiveDef[] = [];
+    for (const [name, def] of known.entries()) {
+      const overrideDir = cfg.objectiveDirections?.[name];
+      const dir = overrideDir === "lower" || overrideDir === "higher" ? overrideDir : def.direction;
+      const w = cfg.objectiveWeights[name];
+      const effWeight =
+        typeof w === "number" && Number.isFinite(w)
+          ? w
+          : (state.objectives.find((o) => o.name === name)?.weight ?? (name === state.metricName ? 1 : 0));
+      if (effWeight > 0) {
+        nextActive.push({ ...def, direction: dir, weight: effWeight });
+      }
+    }
+    if (nextActive.length >= 2) {
+      state.objectives = nextActive;
+    } else if (nextActive.length === 1) {
+      // Single active objective -> collapse cleanly back to single-metric mode
+      state.objectives = [];
+      state.metricName = nextActive[0].name;
+      state.metricUnit = nextActive[0].unit ?? "";
+      state.bestDirection = nextActive[0].direction;
+    }
+  } else if (cfg.objectiveDirections && typeof cfg.objectiveDirections === "object") {
+    for (const obj of state.objectives) {
+      const d = cfg.objectiveDirections[obj.name];
+      if (d === "lower" || d === "higher") obj.direction = d;
+    }
+  }
 }
 
 function createSessionRuntime(): AutoresearchRuntime {
@@ -921,7 +1031,8 @@ export function renderRecentSparkline(
   th: Pick<Theme, "fg">,
   maxRuns: number = 24,
   runOffset: number = 0,
-  frontierRuns?: ReadonlySet<number>
+  frontierRuns?: ReadonlySet<number>,
+  runLabels?: ReadonlyMap<number, string>
 ): string {
   if (runs.length === 0) return "";
   const start = Math.max(0, runs.length - maxRuns);
@@ -931,9 +1042,9 @@ export function renderRecentSparkline(
     const r = runs[i];
     const runNum = runOffset + i + 1;
     if (r.status === "keep") {
-      const val = Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "•";
+      const label = runLabels?.get(runNum) ?? (Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "•");
       const prefix = frontierRuns?.has(runNum) ? th.fg("warning", "★") : "";
-      items.push(`${prefix}${th.fg("dim", `#${runNum}`)} ${th.fg("success", val)}`);
+      items.push(`${prefix}${th.fg("dim", `#${runNum}`)} ${th.fg("success", label)}`);
     } else if (r.status === "discard") {
       items.push(th.fg("warning", "·"));
     } else {
@@ -1026,30 +1137,65 @@ function renderDashboardLines(
     )
   );
 
-  // Baseline: first run's primary metric
-  const baselineSuffix = baselineRunNumber === null ? "" : ` #${baselineRunNumber}`;
-  lines.push(
-    truncateToWidth(
-      `  ${th.fg("muted", "Baseline:")} ${th.fg("muted", `★ ${st.metricName}: ${formatNum(baseline, st.metricUnit)}${baselineSuffix}`)}`,
-      width
-    )
-  );
+  const isMultiObj = st.objectives.length >= 2;
 
+  // Baseline line: only shown in single-objective mode (multi-objective mode displays
+  // per-objective % deltas inline on the Knee/Frontier line to eliminate clutter).
+  if (!isMultiObj) {
+    const baselineSuffix = baselineRunNumber === null ? "" : ` #${baselineRunNumber}`;
+    lines.push(
+      truncateToWidth(
+        `  ${th.fg("muted", "Baseline:")} ${th.fg("muted", `★ ${st.metricName}: ${formatNum(baseline, st.metricUnit)}${baselineSuffix}`)}`,
+        width
+      )
+    );
+  }
 
-  // Progress: Pareto frontier champions in multi-objective mode, else best primary metric
-  if (st.objectives.length > 1) {
-    const pf = computeParetoFrontier(buildParetoCandidates(st.results, st.currentSegment, st.metricName), st.objectives);
-    if (pf.frontier.length > 0) {
-      const champParts = st.objectives
-        .map((obj) => {
-          const ch = pf.champions[obj.name];
-          if (!ch) return "";
-          return `${th.fg("warning", th.bold(`★ ${obj.name}: ${formatNum(ch.values[obj.name], obj.unit ?? "")}`))}${th.fg("dim", ` #${ch.run}`)}`;
-        })
-        .filter(Boolean)
-        .join("  ");
-      const frontierLine = `  ${th.fg("muted", `Frontier (${pf.frontier.length}):`)} ${champParts}`;
-      lines.push(...wrapTextWithAnsi(frontierLine, Math.max(1, width)));
+  // Progress: Weighted Geo-Mean Knee (default) or Pareto Frontier in multi-objective mode, else primary metric
+  if (isMultiObj) {
+    const cands = buildParetoCandidates(st.results, st.currentSegment, st.metricName);
+    const validBase = findValidBaseline(cands, st.objectives);
+    if (st.selectionStrategy === "geomean") {
+      const gmBest = findGeoMeanBest(cands, st.objectives, st.maxRegressionPercent);
+      if (gmBest) {
+        const pct = gmBest.score.deltaPct;
+        const pctColor: Parameters<typeof th.fg>[0] = pct > 0.05 ? "success" : pct < -0.05 ? "error" : "muted";
+        const objParts = st.objectives
+          .map((obj) => {
+            const val = gmBest.best.values[obj.name];
+            const rawPct = gmBest.score.perObjectiveRawPct[obj.name];
+            const gainPct = gmBest.score.perObjectiveGainPct[obj.name];
+            const wTag = (obj.weight ?? 1) !== 1 ? th.fg("dim", `${obj.weight}×`) : "";
+            const dColor: Parameters<typeof th.fg>[0] = gainPct > 0.05 ? "success" : gainPct < -0.05 ? "error" : "muted";
+            const dStr = Math.abs(rawPct) >= 0.05 ? th.fg(dColor, ` (${rawPct > 0 ? "+" : ""}${rawPct.toFixed(1)}%)`) : "";
+            return `${wTag}${th.fg("text", `${obj.name} ${formatNum(val, obj.unit ?? "")}`)}${dStr}`;
+          })
+          .join(th.fg("dim", " · "));
+        const head = `  ${th.fg("muted", "Knee")} ${th.fg(pctColor, th.bold(`${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`))}${th.fg("dim", ` #${gmBest.best.run}:`)} `;
+        lines.push(...wrapTextWithAnsi(head + objParts, Math.max(1, width)));
+      }
+    } else {
+      const pf = computeParetoFrontier(cands, st.objectives);
+      if (pf.frontier.length > 0) {
+        const champParts = st.objectives
+          .map((obj) => {
+            const ch = pf.champions[obj.name];
+            if (!ch) return "";
+            const val = ch.values[obj.name];
+            const bv = validBase?.values[obj.name];
+            let dStr = "";
+            if (bv !== undefined && bv > 0 && val !== bv) {
+              const p = ((val - bv) / Math.abs(bv)) * 100;
+              const col = isBetter(val, bv, obj.direction) ? "success" : "error";
+              dStr = th.fg(col, ` ${p > 0 ? "+" : ""}${p.toFixed(1)}%`);
+            }
+            return `${th.fg("warning", th.bold(`★ ${obj.name}: ${formatNum(val, obj.unit ?? "")}`))}${dStr}${th.fg("dim", ` #${ch.run}`)}`;
+          })
+          .filter(Boolean)
+          .join(th.fg("dim", " · "));
+        const frontierLine = `  ${th.fg("muted", `Frontier (${pf.frontier.length}):`)} ${champParts}`;
+        lines.push(...wrapTextWithAnsi(frontierLine, Math.max(1, width)));
+      }
     }
   } else if (bestPrimary !== null) {
     let progressLine = `  ${th.fg("muted", "Progress:")} ${th.fg("warning", th.bold(`★ ${st.metricName}: ${formatNum(bestPrimary, st.metricUnit)}`))}${th.fg("dim", ` #${bestRunNum}`)}`;
@@ -1488,12 +1634,16 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   // What follows from the state rather than from any one transition: the tool
   // loadout, the iteration stopwatch and the widget.
+  // Keep init_experiment & run_experiment available while paused (phase !== "off")
+  // so the user can interactively run a manual check or tweak config without
+  // resuming the autonomous loop; only hide tools when phase === "off".
   const reconcile = (ctx: ExtensionContext, before: loop.State, event: loop.Event): void => {
     const runtime = getRuntime(ctx);
     const on = loop.isOn(runtime.loop);
+    const toolsAvailable = runtime.loop.phase !== "off";
     if ((loop.isOn(before) && !on) || event.type === "session_restored") runtime.iterationStartedAt = undefined;
     if (on && runtime.iterationStartedAt === undefined) runtime.iterationStartedAt = Date.now();
-    syncGatedTools(on);
+    syncGatedTools(toolsAvailable);
     if (widgetOf(before) !== widgetOf(runtime.loop)) updateWidget(ctx);
   };
 
@@ -1829,6 +1979,51 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     updateWidget(ctx);
   };
 
+function buildHistoryAnnotations(
+  state: ExperimentState,
+): { frontierRuns?: ReadonlySet<number>; runLabels?: ReadonlyMap<number, string> } {
+  if (state.objectives.length < 2) return {};
+  const cands = buildParetoCandidates(state.results, state.currentSegment, state.metricName);
+  const base = findValidBaseline(cands, state.objectives);
+  const runLabels = new Map<number, string>();
+
+  if (state.selectionStrategy === "geomean") {
+    for (const c of cands) {
+      if (!base) continue;
+      const sc = computeGeoMeanScore(c.values, base.values, state.objectives, null);
+      if (sc) {
+        const s = sc.deltaPct >= 0 ? "+" : "";
+        runLabels.set(c.run, `${s}${sc.deltaPct.toFixed(1)}%`);
+      }
+    }
+    const best = findGeoMeanBest(cands, state.objectives, state.maxRegressionPercent);
+    const frontierRuns = best ? new Set([best.best.run]) : undefined;
+    return { frontierRuns, runLabels };
+  }
+
+  const pf = computeParetoFrontier(cands, state.objectives);
+  const frontierRuns = new Set(pf.frontier.map((p) => p.run));
+  for (const c of cands) {
+    // Show which objective this run champions, or its geo-mean delta vs baseline
+    const wonObj = state.objectives.find((o) => pf.champions[o.name]?.run === c.run);
+    if (wonObj && base) {
+      const val = c.values[wonObj.name];
+      const bv = base.values[wonObj.name];
+      const pct = bv > 0 ? ((val - bv) / Math.abs(bv)) * 100 : 0;
+      const shortName = wonObj.name.split("_")[0];
+      const s = pct >= 0 ? "+" : "";
+      runLabels.set(c.run, `${shortName} ${s}${pct.toFixed(1)}%`);
+    } else if (base) {
+      const sc = computeGeoMeanScore(c.values, base.values, state.objectives, null);
+      if (sc) {
+        const s = sc.deltaPct >= 0 ? "+" : "";
+        runLabels.set(c.run, `${s}${sc.deltaPct.toFixed(1)}%`);
+      }
+    }
+  }
+  return { frontierRuns, runLabels };
+}
+
   const updateWidget = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
 
@@ -1921,15 +2116,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
           }
           const segRuns = currentResults(state.results, state.currentSegment);
           const runOffset = state.results.length - segRuns.length;
-          const frontierRuns = state.objectives.length > 1
-            ? new Set(
-                computeParetoFrontier(
-                  buildParetoCandidates(state.results, state.currentSegment, state.metricName),
-                  state.objectives,
-                ).frontier.map((p) => p.run),
-              )
-            : undefined;
-          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24, runOffset, frontierRuns);
+          const { frontierRuns, runLabels } = buildHistoryAnnotations(state);
+          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24, runOffset, frontierRuns, runLabels);
           if (spark) {
             const latest = segRuns[segRuns.length - 1];
             const latestIdx = state.results.length;
@@ -2162,12 +2350,23 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             name: o.name.trim(),
             unit: o.unit ?? "",
             direction: o.direction === "higher" ? "higher" : "lower",
+            ...(typeof o.weight === "number" && Number.isFinite(o.weight) && o.weight > 0
+              ? { weight: o.weight }
+              : {}),
             ...(typeof o.min_delta_percent === "number" && o.min_delta_percent > 0
               ? { minDeltaPercent: o.min_delta_percent }
               : {}),
           }))
         : [];
       state.objectives = normalizedObjectives;
+      state.selectionStrategy = params.strategy === "pareto" ? "pareto" : "geomean";
+      if (params.strategy === "pareto" || params.strategy === "geomean") {
+        try {
+          writeConfigPatch(ctx.cwd, { selectionStrategy: state.selectionStrategy });
+        } catch {
+          // best-effort persist
+        }
+      }
       state.metricName = normalizedObjectives[0]?.name ?? params.metric_name;
       state.metricUnit = normalizedObjectives[0]?.unit ?? (params.metric_unit ?? "");
       if (normalizedObjectives[0]) {
@@ -2232,7 +2431,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const limitNote = state.maxExperiments !== null ? `\nMax iterations: ${state.maxExperiments} (from .auto/config.json)` : "";
       const workDirNote = workDir !== ctx.cwd ? `\nWorking directory: ${workDir}` : "";
       const objectivesSummary = state.objectives.length >= 2
-        ? `\nPareto objectives (${state.objectives.length}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction})`).join(", ")}`
+        ? `\nMulti-objective (${state.selectionStrategy === "geomean" ? "weighted geo-mean Pareto knee" : "full Pareto frontier"}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction}${(o.weight ?? 1) !== 1 ? `, ${o.weight}×` : ""})`).join(", ")} — edit weights/strategy anytime via /autoresearch config`
         : `\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)`;
       return {
         content: [{
@@ -2312,6 +2511,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const runtime = getRuntime(ctx);
       const state = runtime.state;
+      // Pick up any mid-run /autoresearch config edits (strategy, weights, directions, floors) immediately.
+      refreshConfigLimits(ctx.cwd, state);
 
       // Validate working directory exists
       const workDirError = validateWorkDir(ctx.cwd);
@@ -2646,15 +2847,23 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       // Incompatible output gate: if the benchmark exited 0 (and checks did not fail)
-      // without emitting the required METRIC lines (primary, or all Pareto objectives),
-      // report the format error clearly and DO NOT log or modify git.
-      const isParetoMode = state.objectives.length >= 2;
-      const missingObjectives = isParetoMode
+      // without emitting valid required METRIC lines (or emitting <= 0 for a higher-is-better
+      // multi-objective metric like a broken `prefill_tps=0`), report a format error without logging.
+      const isMultiObjMode = state.objectives.length >= 2;
+      const isParetoMode = isMultiObjMode && state.selectionStrategy === "pareto";
+      const missingObjectives = isMultiObjMode
         ? state.objectives.filter((o) => !parsedMetricMap.has(o.name)).map((o) => o.name)
         : (parsedPrimary === null ? [state.metricName] : []);
-      if (benchmarkPassed && checksPass !== false && missingObjectives.length > 0) {
+      const invalidHigherObjectives = isMultiObjMode && missingObjectives.length === 0
+        ? state.objectives
+            .filter((o) => o.direction === "higher" && (parsedMetricMap.get(o.name) ?? 0) <= 0)
+            .map((o) => `${o.name}=${parsedMetricMap.get(o.name)}`)
+        : [];
+      if (benchmarkPassed && checksPass !== false && (missingObjectives.length > 0 || invalidHigherObjectives.length > 0)) {
         const foundKeys = parsedMetrics ? Object.keys(parsedMetrics) : [];
-        let errText = `❌ Incompatible benchmark output — command exited 0 in ${formatDuration(durationSeconds)} but did not emit required METRIC line(s): ${missingObjectives.map((k) => `"METRIC ${k}=<number>"`).join(", ")}.\n`;
+        let errText = missingObjectives.length > 0
+          ? `❌ Incompatible benchmark output — command exited 0 in ${formatDuration(durationSeconds)} but did not emit required METRIC line(s): ${missingObjectives.map((k) => `"METRIC ${k}=<number>"`).join(", ")}.\n`
+          : `❌ Invalid benchmark output — higher-is-better objective(s) must be > 0 (got ${invalidHigherObjectives.join(", ")}); fix .auto/measure.sh so a broken zero never anchors the baseline/frontier.\n`;
         if (foundKeys.length > 0) {
           errText += `Found METRIC keys: ${foundKeys.join(", ")}.\n`;
         }
@@ -2695,19 +2904,46 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       // Determine status & metric automatically:
       // - Crash / timeout -> crash (metric 0)
       // - Checks failed / timeout -> checks_failed (parsed primary or 0)
-      // - Pareto mode (2+ objectives): keep iff candidate is non-dominated on the frontier
-      // - Single-objective mode: keep if first baseline, better than best, or tie with keep_on_tie
+      // - Multi-objective "geomean" (default): keep iff weighted geometric-mean Pareto knee improves (and respects regression floor)
+      // - Multi-objective "pareto": keep iff candidate is non-dominated on the Pareto frontier
+      // - Single-objective: keep if first baseline, better than best, or tie with keep_on_tie
       const prevBest = findBestMetric(state.results, state.currentSegment, state.bestDirection);
       let status: ExperimentResult["status"];
       let metric: number;
       let paretoDominatedRuns: number[] = [];
       let paretoDominatedBy: number[] = [];
+      let geoMeanSummaryNote = "";
+      let geoMeanDiscardReason = "";
       if (!benchmarkPassed) {
         status = "crash";
         metric = 0;
       } else if (checksPass === false) {
         status = "checks_failed";
         metric = parsedPrimary ?? 0;
+      } else if (isMultiObjMode && state.selectionStrategy === "geomean") {
+        metric = parsedPrimary!;
+        const existingKept = buildParetoCandidates(state.results, state.currentSegment, state.metricName);
+        const candidateValues: Record<string, number> = { [state.metricName]: metric, ...parsedSecondary };
+        const verdict = classifyGeoMeanCandidate(
+          candidateValues,
+          existingKept,
+          state.objectives,
+          state.maxRegressionPercent,
+          params.keep_on_tie === true,
+        );
+        status = verdict.status;
+        if (verdict.score) {
+          const perObj = state.objectives
+            .map((o) => {
+              const p = verdict.score!.perObjectiveRawPct[o.name];
+              return `${o.name} ${p >= 0 ? "+" : ""}${p.toFixed(1)}%`;
+            })
+            .join(", ");
+          geoMeanSummaryNote = `Knee (geomean): ${verdict.score.deltaPct >= 0 ? "+" : ""}${verdict.score.deltaPct.toFixed(1)}% vs baseline (${perObj})`;
+        }
+        if (verdict.status === "discard") {
+          geoMeanDiscardReason = verdict.reason;
+        }
       } else if (isParetoMode) {
         metric = parsedPrimary!;
         const prevFrontier = computeParetoFrontier(
@@ -2906,7 +3142,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             ? (timedOut ? "benchmark timed out" : `benchmark failed with exit code ${exitCode}`)
             : status === "checks_failed"
               ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
-              : "primary metric did not improve over best";
+              : (geoMeanDiscardReason || "did not improve over best");
         gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
       }
 
@@ -3055,6 +3291,9 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         : null;
       const crossover = updatedPareto ? findCrossoverPair(updatedPareto) : null;
 
+      if (geoMeanSummaryNote) {
+        text += `\n🎯 ${geoMeanSummaryNote}`;
+      }
       if (updatedPareto && updatedPareto.frontier.length > 0) {
         const pts = updatedPareto.frontier
           .map((p) => `#${p.run} (${frontierBranchName(p.run)})`)
@@ -3305,7 +3544,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         const content = renderDashboardLines(state, renderWidth, theme, 0);
         const segRuns = currentResults(state.results, state.currentSegment);
         const runOffset = state.results.length - segRuns.length;
-        const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 32, runOffset);
+        const { frontierRuns, runLabels } = buildHistoryAnnotations(state);
+        const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 32, runOffset, frontierRuns, runLabels);
         if (spark) {
           const insertAt = content.findIndex(
             (l) => l.includes("#") && l.includes("commit") && l.includes("status")
@@ -3377,8 +3617,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             ? ` ${scrollOffset + 1}-${Math.min(scrollOffset + viewportRows, totalRows)}/${totalRows}`
             : "";
           const helpText = safeWidth >= 85
-            ? ` ↑↓/j/k scroll • pgup/pgdn • g/G • esc close${scrollInfo} `
-            : ` j/k scroll • esc close${scrollInfo} `;
+            ? ` ↑↓/j/k scroll • c config • pgup/pgdn • g/G • esc close${scrollInfo} `
+            : ` j/k scroll • c cfg • esc${scrollInfo} `;
           const footFill = Math.max(0, safeWidth - 2 - visibleWidth(helpText));
 
           out.push(
@@ -3398,6 +3638,11 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
           if ((kb ? kb.matches(data, "tui.select.cancel") : matchesKey(data, "escape")) || data === "q") {
             done(undefined);
+            return;
+          }
+          if (data === "c") {
+            done(undefined);
+            void openConfigOverlay(ctx);
             return;
           }
           if ((kb ? kb.matches(data, "tui.select.up") : matchesKey(data, "up")) || data === "k") {
@@ -3428,6 +3673,190 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         overlayOptions: {
           width: "95%",
           maxHeight: "90%",
+          anchor: "center" as const,
+        },
+      }
+    );
+  }
+
+  // -----------------------------------------------------------------------
+  // Interactive live config overlay (/autoresearch config or 'c' in dashboard)
+  // -----------------------------------------------------------------------
+
+  async function openConfigOverlay(ctx: ExtensionContext): Promise<void> {
+    if (!canOpenFullscreenDashboard(ctx)) {
+      ctx.ui.notify("The config screen is only available in TUI mode", "info");
+      return;
+    }
+    const runtime = getRuntime(ctx);
+    const state = runtime.state;
+    refreshConfigLimits(ctx.cwd, state);
+
+    const WEIGHT_STEPS = [0, 0.5, 1, 1.5, 2, 3, 4, 5];
+    const FLOOR_STEPS: Array<number | null> = [null, 5, 10, 15, 20];
+    const TIME_STEPS = [180, 300, 600, 900];
+
+    // Collect every known metric (primary + configured objectives + discovered secondaries)
+    interface EditableMetric {
+      name: string;
+      unit: string;
+      direction: "lower" | "higher";
+      weight: number;
+    }
+    const metricMap = new Map<string, EditableMetric>();
+    const cfg = readConfig(ctx.cwd);
+    const addMetric = (name: string, unit: string, dir: "lower" | "higher", defaultWeight: number) => {
+      if (!name || metricMap.has(name)) return;
+      const wOverride = cfg.objectiveWeights?.[name];
+      const dOverride = cfg.objectiveDirections?.[name];
+      metricMap.set(name, {
+        name,
+        unit,
+        direction: dOverride === "lower" || dOverride === "higher" ? dOverride : dir,
+        weight: typeof wOverride === "number" && Number.isFinite(wOverride) ? wOverride : defaultWeight,
+      });
+    };
+    if (state.objectives.length >= 2) {
+      for (const o of state.objectives) addMetric(o.name, o.unit ?? "", o.direction, o.weight ?? 1);
+    } else {
+      addMetric(state.metricName, state.metricUnit, state.bestDirection, 1);
+    }
+    for (const sm of state.secondaryMetrics) {
+      addMetric(sm.name, sm.unit, resolveSecondaryDirection(sm, state.bestDirection), 0);
+    }
+    const metrics = [...metricMap.values()];
+
+    let strategy: SelectionStrategy = state.selectionStrategy;
+    let floorPct: number | null = state.maxRegressionPercent;
+    let timeGoalSecs: number = readExperimentTimeGoalSeconds(ctx.cwd);
+    let selected = 0;
+
+    const persistLive = () => {
+      const objectiveWeights: Record<string, number> = {};
+      const objectiveDirections: Record<string, "lower" | "higher"> = {};
+      for (const m of metrics) {
+        objectiveWeights[m.name] = m.weight;
+        objectiveDirections[m.name] = m.direction;
+      }
+      try {
+        writeConfigPatch(ctx.cwd, {
+          selectionStrategy: strategy,
+          maxRegressionPercent: floorPct,
+          experimentTimeGoalSeconds: timeGoalSecs,
+          objectiveWeights,
+          objectiveDirections,
+        });
+      } catch {
+        // best-effort persist
+      }
+      refreshConfigLimits(ctx.cwd, state);
+      updateWidget(ctx);
+      if (overlayTui) overlayTui.requestRender();
+    };
+
+    const totalRows = 3 + metrics.length;
+
+    await ctx.ui.custom<void>(
+      (tui, theme, kb, done) => ({
+        render(width: number): string[] {
+          const safeWidth = Math.max(24, width || getTuiSize(tui).width);
+          const inner = Math.max(20, safeWidth - 2);
+          const border = (s: string) => theme.fg("border", s);
+          const boxRow = (line: string): string => {
+            const clipped = truncateToWidth(line, inner, "…", true);
+            const pad = " ".repeat(Math.max(0, inner - visibleWidth(clipped)));
+            return border("│") + clipped + pad + border("│");
+          };
+
+          const rows: string[] = [];
+          const cursor = (idx: number) => (idx === selected ? theme.fg("accent", "▸ ") : "  ");
+
+          rows.push(
+            `${cursor(0)}${theme.fg("muted", "Strategy:          ")}${theme.fg("text", strategy === "geomean" ? "geomean (weighted Pareto knee)" : "pareto (full non-dominated frontier)")}`
+          );
+          rows.push(
+            `${cursor(1)}${theme.fg("muted", "Regression floor:  ")}${theme.fg("text", floorPct === null ? "off" : `max -${floorPct}% per objective`)}`
+          );
+          rows.push(
+            `${cursor(2)}${theme.fg("muted", "Time goal:         ")}${theme.fg("text", `${Math.round(timeGoalSecs / 60)}m (${timeGoalSecs}s)`)}`
+          );
+          rows.push(theme.fg("dim", "  ── Metrics (←/→ or +/- weight, d flip direction) ──"));
+
+          metrics.forEach((m, i) => {
+            const idx = 3 + i;
+            const wBadge = m.weight > 0
+              ? theme.fg("success", `★ ${m.weight}×`.padEnd(6))
+              : theme.fg("dim", "· off ".padEnd(6));
+            const dirBadge = m.direction === "higher"
+              ? theme.fg("accent", "↑ higher")
+              : theme.fg("warning", "↓ lower ");
+            rows.push(`${cursor(idx)}${wBadge} ${theme.fg("text", m.name.padEnd(24))} ${dirBadge}`);
+          });
+
+          const help = " ↑↓ move • ←/→ or +/- change • d direction • esc done ";
+          const footFill = Math.max(0, safeWidth - 2 - visibleWidth(help));
+          return [
+            border(`╭${"─".repeat(inner)}╮`),
+            boxRow(` ${theme.fg("accent", "⚙ autoresearch config (applies immediately)")}`),
+            ...rows.map(boxRow),
+            truncateToWidth(border("╰" + "─".repeat(footFill)) + theme.fg("dim", help) + border("╯"), safeWidth, "…", true),
+          ];
+        },
+
+        handleInput(data: string): void {
+          if ((kb ? kb.matches(data, "tui.select.cancel") : matchesKey(data, "escape")) || data === "q") {
+            done(undefined);
+            return;
+          }
+          if ((kb ? kb.matches(data, "tui.select.up") : matchesKey(data, "up")) || data === "k") {
+            selected = (selected - 1 + totalRows) % totalRows;
+          } else if ((kb ? kb.matches(data, "tui.select.down") : matchesKey(data, "down")) || data === "j") {
+            selected = (selected + 1) % totalRows;
+          } else {
+            const inc = matchesKey(data, "right") || data === "+" || data === "=" || data === " " || matchesKey(data, "enter");
+            const dec = matchesKey(data, "left") || data === "-";
+            const flipDir = data === "d" || data === "D";
+
+            if (selected === 0 && (inc || dec)) {
+              strategy = strategy === "geomean" ? "pareto" : "geomean";
+              persistLive();
+            } else if (selected === 1 && (inc || dec)) {
+              const curIdx = Math.max(0, FLOOR_STEPS.indexOf(floorPct));
+              floorPct = FLOOR_STEPS[(curIdx + (inc ? 1 : -1) + FLOOR_STEPS.length) % FLOOR_STEPS.length];
+              persistLive();
+            } else if (selected === 2 && (inc || dec)) {
+              const curIdx = Math.max(0, TIME_STEPS.indexOf(timeGoalSecs));
+              timeGoalSecs = TIME_STEPS[(curIdx + (inc ? 1 : -1) + TIME_STEPS.length) % TIME_STEPS.length];
+              persistLive();
+            } else if (selected >= 3) {
+              const m = metrics[selected - 3];
+              if (m && flipDir) {
+                m.direction = m.direction === "higher" ? "lower" : "higher";
+                persistLive();
+              } else if (m && (inc || dec)) {
+                const curIdx = WEIGHT_STEPS.findIndex((w) => w >= m.weight);
+                const baseIdx = curIdx >= 0 ? curIdx : 2;
+                const nextIdx = clamp(baseIdx + (inc ? 1 : -1), 0, WEIGHT_STEPS.length - 1);
+                const nextWeight = WEIGHT_STEPS[nextIdx];
+                // Keep at least 1 active metric with weight > 0
+                const otherActive = metrics.some((other) => other !== m && other.weight > 0);
+                if (nextWeight > 0 || otherActive) {
+                  m.weight = nextWeight;
+                  persistLive();
+                }
+              }
+            }
+          }
+          tui.requestRender();
+        },
+
+        invalidate(): void {},
+      }),
+      {
+        overlay: true,
+        overlayOptions: {
+          width: "75%",
+          maxHeight: "75%",
           anchor: "center" as const,
         },
       }
@@ -3751,6 +4180,11 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       if (command === "dashboard") {
         await openFullscreenDashboard(ctx);
+        return;
+      }
+
+      if (command === "config") {
+        await openConfigOverlay(ctx);
         return;
       }
 

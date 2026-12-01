@@ -16,6 +16,7 @@ export const SUBCOMMANDS: readonly Subcommand[] = [
   { name: "clear", description: "Delete the session log; remain paused if a playbook exists." },
   { name: "export", description: "Open a local live dashboard for the session log in your browser." },
   { name: "dashboard", description: "Open the fullscreen dashboard overlay in the terminal." },
+  { name: "config", description: "Configure selection strategy (geomean knee / pareto), objective weights, and time goal." },
   { name: "help", description: "Show this help." },
 ];
 

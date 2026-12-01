@@ -8,6 +8,8 @@ import { join } from "node:path";
 import autoresearchExtension from "../extensions/pi-autoresearch/index.ts";
 import {
   classifyCandidate,
+  classifyGeoMeanCandidate,
+  computeGeoMeanScore,
   computeParetoFrontier,
   dominates,
   findCrossoverPair,
@@ -115,16 +117,17 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
       },
     };
 
-    // Init 2-objective Pareto session
+    // Init 2-objective full Pareto frontier session
     const initRes = await tools.get("init_experiment").execute("init", {
       name: "GB300 Pareto",
       metric_name: "c1_tps",
+      strategy: "pareto",
       objectives: [
         { name: "c1_tps", unit: "tok/s", direction: "higher" },
         { name: "ttft_ms", unit: "ms", direction: "lower" },
       ],
     }, undefined, undefined, ctx);
-    assert.match(initRes.content[0].text, /Pareto objectives \(2\)/);
+    assert.match(initRes.content[0].text, /full Pareto frontier/);
 
     // Run 1: baseline -> frontier has run-1
     await writeFile(join(cwd, "app.txt"), "baseline\n");
@@ -155,6 +158,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
     const widgetFactory = widgets.get("autoresearch");
     const theme = { fg: (_c, s) => s, bold: (s) => s };
     const widgetText = widgetFactory({ terminal: { columns: 120, rows: 30 } }, theme).render(120).join("\n");
+    assert.doesNotMatch(widgetText, /Baseline:/, "multi-objective widget omits redundant Baseline line");
     assert.match(widgetText, /Frontier \(2\):/);
     assert.match(widgetText, /★#2/);
 
@@ -184,4 +188,40 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+test("default weighted geomean Pareto knee rejects zero/cliff regressions, respects live weights, and renders clean TUI", async () => {
+  const objectives = [
+    { name: "c1_decode_tps", unit: "tok/s", direction: "higher", weight: 1 },
+    { name: "c4_agg_decode_tps", unit: "tok/s", direction: "higher", weight: 1 },
+    { name: "prefill_tps", unit: "tok/s", direction: "higher", weight: 1 },
+  ];
+
+  // Broken prefill_tps=0 is rejected
+  const broken = classifyGeoMeanCandidate(
+    { c1_decode_tps: 434.1, c4_agg_decode_tps: 381.4, prefill_tps: 0 },
+    [],
+    objectives,
+  );
+  assert.equal(broken.status, "discard");
+
+  const base = { run: 1, commit: "a", description: "base", values: { c1_decode_tps: 396.1, c4_agg_decode_tps: 528.2, prefill_tps: 22583.7 } };
+  // Real-world Run #33 regression (+2.7% c1, -57.5% c4, -6.1% prefill) is cleanly rejected by geo-mean!
+  const cliff = classifyGeoMeanCandidate(
+    { c1_decode_tps: 407.0, c4_agg_decode_tps: 224.4, prefill_tps: 21199.3 },
+    [base],
+    objectives,
+  );
+  assert.equal(cliff.status, "discard");
+  assert.ok((cliff.score?.deltaPct ?? 0) < -20);
+
+  // Higher weight on c1_decode_tps (3x) lets a big c1 gain outweigh a small c4 dip
+  const weightedObjectives = [
+    { name: "c1_decode_tps", unit: "tok/s", direction: "higher", weight: 3 },
+    { name: "c4_agg_decode_tps", unit: "tok/s", direction: "higher", weight: 1 },
+    { name: "prefill_tps", unit: "tok/s", direction: "higher", weight: 1 },
+  ];
+  const scoreEqual = computeGeoMeanScore({ c1_decode_tps: 436, c4_agg_decode_tps: 490, prefill_tps: 22583.7 }, base.values, objectives);
+  const scoreWeighted = computeGeoMeanScore({ c1_decode_tps: 436, c4_agg_decode_tps: 490, prefill_tps: 22583.7 }, base.values, weightedObjectives);
+  assert.ok(scoreWeighted.deltaPct > scoreEqual.deltaPct, "3x weight on c1 should boost knee score");
 });

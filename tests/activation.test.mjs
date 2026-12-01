@@ -325,7 +325,8 @@ test("off with a playbook pauses visibly, survives reload/late events, and resum
     let harness = createHarness({ cwd, branch, busy: true });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.commands.get("autoresearch").handler("off", harness.ctx);
-    assert.deepEqual(harness.activeTools(), []);
+    // Tools remain available while paused for manual runs/config, without auto-continuing the loop
+    assert.deepEqual(harness.activeTools().sort(), AUTORESEARCH_TOOLS.sort());
     assert.equal(harness.aborted(), true);
     assert.deepEqual(harness.statuses.at(-1), { name: "autoresearch", value: "autoresearch paused" });
     assert.match(harness.widgets.at(-1).widget[0], /autoresearch paused/);
@@ -333,7 +334,7 @@ test("off with a playbook pauses visibly, survives reload/late events, and resum
     const event = { prompt: "chat", outcome: "completed", entries: [], systemPromptOptions: { sections: {} } };
     await harness.handlers.get("before_agent_start")(event, harness.ctx);
     assert.equal(await harness.handlers.get("turn_end")(event, harness.ctx), undefined);
-    assert.deepEqual(harness.activeTools(), []);
+    assert.deepEqual(harness.activeTools().sort(), AUTORESEARCH_TOOLS.sort());
     harness = createHarness({ cwd, branch });
     await harness.handlers.get("session_start")({}, harness.ctx);
     assert.match(harness.widgets.at(-1).widget[0], /autoresearch paused/);
@@ -715,7 +716,7 @@ test("Esc and exhausted native retries persist a pause without any restart messa
       // its proposed continuation and still emits this final notification.
       await harness.handlers.get("agent_settled")({ aborted: stop !== "error" }, harness.ctx);
       assert.match(harness.widgets.at(-1).widget.join("\n"), /autoresearch paused/);
-      assert.deepEqual(harness.activeTools(), []);
+      assert.deepEqual(harness.activeTools().sort(), AUTORESEARCH_TOOLS.sort());
       assert.equal(harness.aborted(), false, "settled notification must not recursively abort");
       await harness.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false }, harness.ctx);
       const sections = {};
@@ -955,7 +956,7 @@ test("/autoresearch offers completions for every subcommand", () => {
   const complete = harness.commands.get("autoresearch").getArgumentCompletions;
 
   assert.ok(complete);
-  assert.deepEqual(complete("")?.map((item) => item.value), ["off", "pause", "resume", "finalize", "clear", "export", "dashboard", "help"]);
+  assert.deepEqual(complete("")?.map((item) => item.value), ["off", "pause", "resume", "finalize", "clear", "export", "dashboard", "config", "help"]);
   assert.deepEqual(complete("fin")?.map((item) => item.value), ["finalize"]);
   assert.deepEqual(complete("exp")?.map((item) => item.value), ["export"]);
   assert.deepEqual(complete("dash")?.map((item) => item.value), ["dashboard"]);
@@ -1147,7 +1148,7 @@ test("invoking or reading any active autoresearch skill (create/hooks, not final
     const harness = createHarness({ cwd: pausedCwd });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.commands.get("autoresearch").handler("pause", harness.ctx);
-    assert.deepEqual(harness.activeTools(), []);
+    assert.deepEqual(harness.activeTools().sort(), ["init_experiment", "run_experiment"]);
     assert.equal(harness.statuses.at(-1)?.value, "autoresearch paused");
 
     await harness.handlers.get("tool_call")(
