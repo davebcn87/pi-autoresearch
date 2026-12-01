@@ -1875,6 +1875,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // forcing a full systemPrompt override — Pi diffs sections mid-conversation
   // so toggling checks/ideas or autoresearch mode preserves the prompt cache.
   pi.on("before_agent_start", async (event, ctx) => {
+    // A new run is starting, so no abort of an earlier one is still in flight.
+    getRuntime(ctx).abortRequested = false;
     // Also handle callers that already expanded the skill before delivery.
     const prompt = event.prompt ?? "";
     if (isCreateSkillRequest(prompt) || isExpandedCreateSkill(prompt)) {
