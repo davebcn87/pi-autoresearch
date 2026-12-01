@@ -250,13 +250,14 @@ States ==
           compacted : BOOLEAN, staleAbort : BOOLEAN]
 
 Outcomes == {"completed", "aborted", "error"}
-Streaks  == {0, FailureLimit + 1}
+Streaks  == {0, FailureLimit + 1}   \* failure streaks the model tries: none, and one past the limit
+Cadences == {0, CompactEvery}       \* compaction cadences it tries: never, and CompactEvery
 
 Events ==
          [type : {"session_restored"}, mode : {"on", "paused", "off"}, files : BOOLEAN]
     \cup [type : {"files_observed"}, present : BOOLEAN, mode : {"on", "paused", "off"}, atTurnEnd : BOOLEAN]
     \cup [type : {"session_reloaded"}, aborting : BOOLEAN, failureStreak : Streaks, atTurnEnd : BOOLEAN]
-    \cup [type : {"turn_end"}, outcome : Outcomes, compactEvery : {0, CompactEvery},
+    \cup [type : {"turn_end"}, outcome : Outcomes, compactEvery : Cadences,
           contextOverLimit : BOOLEAN, failureStreak : Streaks, playbook : BOOLEAN]
     \cup [type : {"agent_before_settle"}, outcome : Outcomes, failureStreak : Streaks, playbook : BOOLEAN]
     \cup [type : {"agent_settled"}, aborted : BOOLEAN]

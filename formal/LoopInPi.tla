@@ -131,7 +131,7 @@ ToolKilled ==
 \* A turn ends. A completed one looks for the files first, then decides.
 TurnEnd ==
     /\ pi = "turn" /\ ~tool
-    /\ \E outcome \in Outcomes, every \in {0, CompactEvery}, over \in BOOLEAN, streak \in Streaks :
+    /\ \E outcome \in Outcomes, every \in Cadences, over \in BOOLEAN, streak \in Streaks :
         LET observe == FilesEvent(TRUE)
             seen == IF outcome = "completed" THEN Run(loop, observe, ReloadReply(streak, TRUE)) ELSE Stay(loop)
             e == [type |-> "turn_end", outcome |-> outcome, compactEvery |-> every,
@@ -151,10 +151,12 @@ TurnEnd ==
     /\ turnLogged' = FALSE
     /\ UNCHANGED <<tool, playbook, log, halted>>
 
-\* Pi compacts by itself: before a run, between turns, or after one ends. Only
-\* an overflow after a failed turn is retried.
+\* Pi compacts by itself: before a run, between turns, or after one ends, and
+\* even with an abort pending (seen in a real session: the turn that hit the
+\* iteration limit ended, and Pi compacted before it noticed the abort). Only an
+\* overflow after a failed turn is retried.
 AutoCompact ==
-    /\ pi \in {"launch", "turn", "ended", "failed"} /\ ~abort /\ ~tool
+    /\ pi \in {"launch", "turn", "ended", "failed"} /\ ~tool
     /\ \E reason \in {"threshold", "overflow"}, retry \in BOOLEAN :
         LET e == [type |-> "session_compact", reason |-> reason, willRetry |-> retry, idle |-> FALSE] IN
         /\ retry => (reason = "overflow" /\ pi = "failed")
@@ -235,6 +237,11 @@ DeleteFiles ==
     /\ Files /\ playbook' = FALSE /\ log' = FALSE /\ observed' = FALSE
     /\ UNCHANGED <<loop, fx, sent, pi, abort, tool, turnLogged, record, halted, dirty, own, stolen>>
 
+\* Or only the playbook: by hand, or because a delete of .auto is halfway through.
+DeletePlaybook ==
+    /\ playbook /\ playbook' = FALSE /\ observed' = FALSE
+    /\ UNCHANGED <<loop, fx, sent, pi, abort, tool, turnLogged, record, log, halted, dirty, own, stolen>>
+
 \* /reload or a restart builds the machine again; /tree keeps it. Both read the record.
 Restore(from) ==
     /\ pi = "idle"
@@ -250,7 +257,7 @@ Next ==
     \/ Prompt \/ AgentStart \/ Initialized \/ ToolStarts \/ Logged \/ ToolKilled \/ TurnEnd
     \/ AutoCompact \/ ManualCompact \/ CompactFails \/ BeforeSettle \/ Settled
     \/ Esc \/ Pause \/ TurnOff \/ Clear \/ Finalize \/ Start \/ CreateSkill
-    \/ WritePlaybook \/ DeleteFiles \/ Reload \/ Tree
+    \/ WritePlaybook \/ DeleteFiles \/ DeletePlaybook \/ Reload \/ Tree
 
 Spec == Init /\ [][Next]_vars
 
