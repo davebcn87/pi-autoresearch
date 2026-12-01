@@ -2076,11 +2076,12 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     // busts the LLM prompt cache mid-loop.
     const extra =
       "## Autoresearch Mode (ACTIVE)" +
-      "\nYou are in autoresearch mode. Optimize the primary metric through an autonomous experiment loop." +
-      "\nCall init_experiment as soon as the objective and metric are known, before implementation or optimization. Then call run_experiment for every attempt — it runs the benchmark (+ checks if present), decides keep/discard/crash/checks_failed, auto-commits code on keep (or leaves the working tree intact with revert guidance and full log paths on non-keep), and always commits .auto/ learnings. NEVER STOP until interrupted." +
+      "\nYou are in autoresearch mode. Optimize your metric(s) through an autonomous experiment loop." +
+      "\nCall init_experiment as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call run_experiment for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. NEVER STOP until interrupted." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
       `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed without committing.` +
       `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
+      "\nSession files under `.auto/` are auto-excluded in `.git/info/exclude` so code branches stay pure and switching Pareto frontier branches never rewinds your Pi session log." +
       `\n${BENCHMARK_GUARDRAIL}` +
       "\nIf the user sends a message while an experiment is running, let run_experiment finish first, then address their message.";
 
@@ -2103,13 +2104,13 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     label: "Init Experiment",
     description:
-      "Initialize the experiment session. Call once before the first run_experiment to set the name, primary metric, unit, and direction. Writes the config header to .auto/log.jsonl.",
+      "Initialize the experiment session. Call once before the first run_experiment to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
     promptSnippet:
-      "Initialize experiment session (name, metric, unit, direction). Call once before first run.",
+      "Initialize experiment session (name, metric or Pareto objectives[]). Call once before first run.",
     promptGuidelines: [
       "Call init_experiment exactly once at the start of an autoresearch session, before the first run_experiment.",
-      "If the session log (.auto/log.jsonl) already exists with a config, do NOT call init_experiment again.",
-      "If the optimization target changes (different benchmark, metric, or workload), call init_experiment again to insert a new config header and reset the baseline.",
+      "Use `objectives` (2+ metrics with optional `min_delta_percent`) when optimizing co-equal tradeoffs (e.g. throughput + latency) to maintain a Pareto frontier.",
+      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call init_experiment again unless the target changes.",
     ],
     annotations: {
       readOnlyHint: false,
@@ -2272,12 +2273,12 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     label: "Run Experiment",
     description:
-      `Run an experiment, execute .auto/checks.sh when present, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed, auto-commit code on keep (or leave the working tree intact with revert guidance and full log paths on discard/crash/checks_failed), and persist .auto/ learnings in git. Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB inline, with full output teed to a temp log file. If benchmark exits 0 without emitting "METRIC <primary>=<number>", reports the format error without logging or modifying git.`,
+      `Run an experiment, execute .auto/checks.sh when present, tee full output from byte 0 to an overwriting temp log, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed (using Pareto dominance when 2+ objectives are configured), record the run into Pi's session tree (+ gitignored .auto/log.jsonl mirror), and auto-commit clean code on keep (updating autoresearch/frontier/run-<N> branches in Pareto mode) while leaving the working tree intact on non-keep. Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB inline. Passing commands missing required METRIC lines report a format error without logging or modifying git.`,
     promptSnippet:
-      "Run an experiment (description, optional hypothesis/command/prev_learning); auto-decides keep/discard/crash and handles git + logging",
+      "Run an experiment (description, optional hypothesis/command/prev_learning); logs to Pi session tree and commits clean code on keep",
     promptGuidelines: [
-      "Use run_experiment for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, git commit/revert, and .auto/ logging automatically.",
-      "Benchmark scripts must emit 'METRIC <primary_metric>=<number>' lines on stdout (and optional secondary 'METRIC name=value' lines).",
+      "Use run_experiment for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
+      "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
     ],
     annotations: {
       readOnlyHint: false,

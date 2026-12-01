@@ -45,8 +45,8 @@ Then start the loop inside pi:
 
 | Tool | Description |
 |------|-------------|
-| `init_experiment` | One-time session config — name, metric, unit, direction |
-| `run_experiment` | Runs benchmark + checks, tees full output to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed, auto-commits on keep (leaves tree intact with revert guidance on non-keep), persists `.auto/` in git, and updates dashboards |
+| `init_experiment` | Session config — single metric or 2+ Pareto `objectives` (with optional `min_delta_percent`); logs to Pi session tree and auto-excludes `.auto/` via `.git/info/exclude` |
+| `run_experiment` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), leaves working tree intact on non-keep, and emits throttled coaching tips |
 
 ### `/autoresearch` command
 
@@ -187,18 +187,18 @@ The agent infers the goal and metric and calls `init_experiment` immediately, be
 
 ### 2. The loop
 
-The agent runs autonomously: edit → `run_experiment` (which runs, checks, decides, commits code on keep or leaves the tree intact with guidance on non-keep, and commits `.auto/` learnings) → repeat. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
+The agent runs autonomously: edit → `run_experiment` (which runs, checks, decides, logs into Pi's session tree, and commits pure code on keep — or updates `autoresearch/frontier/run-<N>` in Pareto mode — while leaving the working tree intact on non-keep) → repeat. Code git history stays 100% clean because `.auto/` is excluded via `.git/info/exclude`, and Pi `/tree` forks/rewinds experiment history natively. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
 
 **Esc means pause.** Aborting an active run—including during a continuation boundary or retry backoff—leaves **autoresearch paused** visible and persisted across reloads. It never queues an automatic restart. Resume explicitly with `/autoresearch resume` (or `/autoresearch <context>`). Closing the dashboard with Esc only closes that UI; it does not abort the agent.
 
 **LLM errors use Pi’s native recovery.** Pi handles transient-error retries/backoff, context-overflow recovery and automatic compaction before autoresearch decides whether another iteration is needed. If recovery is exhausted or the error is not recoverable, autoresearch pauses instead of sending a fresh prompt to restart the retry budget. Configure retries through Pi’s `retry` settings, not `.auto/config.json`. A manual `/compact` also leaves the loop paused rather than launching a model request from a notification.
 
-Every result is appended to `.auto/log.jsonl` in your project — one line per run. This means:
+Every result is recorded directly in **Pi's session tree** (`autoresearch-config` / `autoresearch-run` custom entries) and mirrored to a gitignored `.auto/log.jsonl` file. This means:
 
-- **Survives restarts** — the agent can resume a session by reading the file
-- **Survives context resets** — `.auto/prompt.md` captures what's been tried so a fresh agent has full context
-- **Human readable** — open it anytime to see the full history
-- **Branch-aware** — each branch has its own session
+- **Zero git pollution** — `.auto/` is auto-excluded in `.git/info/exclude`; code branches contain only clean code commits
+- **Tree- & branch-safe** — Pi `/tree` and `/fork` branch/rewind experiment history natively, and `git checkout autoresearch/frontier/run-<N>` never rewinds or conflicts with your log
+- **Survives compactions & restarts** — Pi retains custom entries across compactions and `/resume`, while `.auto/prompt.md` captures high-level rules
+- **Human & tool readable** — `.auto/log.jsonl` remains available on disk for `jq`, `finalize.sh`, and the browser dashboard
 
 ### 3. Finalize into reviewable branches
 

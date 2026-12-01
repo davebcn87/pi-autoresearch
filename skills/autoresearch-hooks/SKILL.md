@@ -100,7 +100,7 @@ One JSON line. Parse with `jq`. Realistic example:
 
 ### Preservation
 
-`.auto/**` is excluded from suggested code reverts and committed on every run — the entire `.auto/` folder is preserved. (Legacy `autoresearch.*` paths are still preserved too, for in-flight sessions.)
+`.auto/**` is automatically excluded via `.git/info/exclude` so code branches stay pure and `.auto/` survives branch checkouts and manual reverts untouched. Durable run history lives in Pi's session tree (`autoresearch-config` / `autoresearch-run` entries) with a gitignored `.auto/log.jsonl` mirror.
 
 ---
 
