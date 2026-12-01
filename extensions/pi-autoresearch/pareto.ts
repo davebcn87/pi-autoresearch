@@ -11,6 +11,8 @@ export interface ObjectiveDef {
   name: string;
   unit?: string;
   direction: Direction;
+  /** Optional minimum relative improvement (%) to prevent noise-driven frontier bloat. */
+  minDeltaPercent?: number;
 }
 
 export interface CandidatePoint {
@@ -91,6 +93,26 @@ export type CandidateVerdict =
  * - Exact tie on all objectives with an existing frontier point -> `discard` (unless `keepOnTie`)
  * - Otherwise -> `keep`, returning any existing frontier runs now dominated by it.
  */
+function clearsNoiseMargin(
+  candidate: Record<string, number>,
+  existing: Record<string, number>,
+  objectives: readonly ObjectiveDef[],
+): boolean {
+  // True if candidate improves at least one objective beyond its minDeltaPercent threshold
+  // (when all minDeltaPercent are 0/undefined, any strict improvement qualifies).
+  for (const obj of objectives) {
+    const vc = candidate[obj.name];
+    const ve = existing[obj.name];
+    if (!Number.isFinite(vc) || !Number.isFinite(ve)) continue;
+    if (!isStrictlyBetter(vc, ve, obj.direction)) continue;
+    const minPct = obj.minDeltaPercent ?? 0;
+    if (minPct <= 0 || ve === 0) return true;
+    const relPct = (Math.abs(vc - ve) / Math.abs(ve)) * 100;
+    if (relPct >= minPct) return true;
+  }
+  return false;
+}
+
 export function classifyCandidate(
   candidate: Record<string, number>,
   currentFrontier: readonly CandidatePoint[],
@@ -115,6 +137,17 @@ export function classifyCandidate(
     const tied = currentFrontier.filter((e) => isExactTie(e.values, candidate, objectives));
     if (tied.length > 0) {
       return { status: "discard", dominatedBy: tied.map((t) => t.run), isTie: true };
+    }
+    // Epsilon-dominance noise guard: if minDeltaPercent is configured on objectives,
+    // reject a new point that sits within the noise band of an existing frontier point.
+    const hasNoiseMargin = objectives.some((o) => (o.minDeltaPercent ?? 0) > 0);
+    if (hasNoiseMargin && currentFrontier.length > 0) {
+      const withinNoiseOf = currentFrontier.filter(
+        (e) => !clearsNoiseMargin(candidate, e.values, objectives),
+      );
+      if (withinNoiseOf.length > 0) {
+        return { status: "discard", dominatedBy: withinNoiseOf.map((w) => w.run), isTie: true };
+      }
     }
   }
 

@@ -66,6 +66,12 @@ import {
   selectExperimentTips,
   type SecondaryRegression,
 } from "./tips.ts";
+import {
+  CONFIG_ENTRY_TYPE,
+  RUN_ENTRY_TYPE,
+  ensureAutoGitExcluded,
+  reconstructFromSessionBranch,
+} from "./session-log.ts";
 export { resolveSecondaryDirection, projectLog, selectExperimentTips };
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
 import {
@@ -329,6 +335,12 @@ const InitParams = Type.Object({
         direction: StringEnum(["lower", "higher"] as const, {
           description: 'Whether "lower" or "higher" is better for this objective',
         }),
+        min_delta_percent: Type.Optional(
+          Type.Number({
+            description:
+              "Optional minimum relative improvement (%) required to join the frontier (ε-dominance noise guard).",
+          })
+        ),
       }),
       {
         description:
@@ -1701,37 +1713,66 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     // Resolve effective working directory (config stays in ctx.cwd, files in workDir)
     const workDir = resolveWorkDir(ctx.cwd);
 
-    // Primary: read from .auto/log.jsonl (alongside .auto/prompt.md and .auto/measure.sh)
-    const jsonlPath = autoresearchJsonlPath(workDir);
-    const hasPersistedLog = fs.existsSync(jsonlPath);
-    let loadedFromJsonl = false;
-    try {
-      if (hasPersistedLog) {
-        const reconstructed = reconstructJsonlState(fs.readFileSync(jsonlPath, "utf-8"));
-        state.name = reconstructed.name;
-        state.metricName = reconstructed.metricName;
-        state.metricUnit = reconstructed.metricUnit;
-        state.bestDirection = reconstructed.bestDirection;
-        state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
-        state.currentSegment = reconstructed.currentSegment;
-        state.results = reconstructed.results.map((result) => ({
-          ...result,
-          metrics: { ...result.metrics },
-        }));
-        state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
-
-        if (state.results.length > 0) {
-          loadedFromJsonl = true;
-          state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
-          state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
-        }
+    // Primary: Pi-native session tree (`sessionManager.getBranch()`) — automatically
+    // follows Pi /tree forks & rewinds and never conflicts with git branch checkouts.
+    const branchEntries = ctx.sessionManager.getBranch() as unknown as Array<{
+      type?: string;
+      customType?: string;
+      data?: unknown;
+    }>;
+    let loadedFromSessionOrJsonl = false;
+    const fromBranch = reconstructFromSessionBranch(branchEntries);
+    if (fromBranch) {
+      state.name = fromBranch.name;
+      state.metricName = fromBranch.metricName;
+      state.metricUnit = fromBranch.metricUnit;
+      state.bestDirection = fromBranch.bestDirection;
+      state.objectives = fromBranch.objectives.map((o) => ({ ...o }));
+      state.currentSegment = fromBranch.currentSegment;
+      state.results = fromBranch.results.map((result) => ({
+        ...result,
+        metrics: { ...result.metrics },
+      }));
+      state.secondaryMetrics = fromBranch.secondaryMetrics.map((metric) => ({ ...metric }));
+      if (state.results.length > 0) {
+        loadedFromSessionOrJsonl = true;
+        state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
+        state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
       }
-    } catch {
-      // Fall through to session history
     }
 
-    // Fallback: reconstruct from session history (backward compat)
-    if (!loadedFromJsonl) {
+    // Fallback: read from .auto/log.jsonl mirror (backward compat / fresh sessions in existing workdir)
+    const jsonlPath = autoresearchJsonlPath(workDir);
+    const hasPersistedLog = fs.existsSync(jsonlPath);
+    if (!fromBranch) {
+      try {
+        if (hasPersistedLog) {
+          const reconstructed = reconstructJsonlState(fs.readFileSync(jsonlPath, "utf-8"));
+          state.name = reconstructed.name;
+          state.metricName = reconstructed.metricName;
+          state.metricUnit = reconstructed.metricUnit;
+          state.bestDirection = reconstructed.bestDirection;
+          state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
+          state.currentSegment = reconstructed.currentSegment;
+          state.results = reconstructed.results.map((result) => ({
+            ...result,
+            metrics: { ...result.metrics },
+          }));
+          state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
+
+          if (state.results.length > 0) {
+            loadedFromSessionOrJsonl = true;
+            state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
+            state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
+          }
+        }
+      } catch {
+        // Fall through to legacy message history
+      }
+    }
+
+    // Legacy fallback: reconstruct from old toolResult messages (pre-v2)
+    if (!loadedFromSessionOrJsonl) {
       for (const entry of ctx.sessionManager.getBranch()) {
         if (entry.type !== "message") continue;
         const msg = entry.message;
@@ -2099,6 +2140,9 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             name: o.name.trim(),
             unit: o.unit ?? "",
             direction: o.direction === "higher" ? "higher" : "lower",
+            ...(typeof o.min_delta_percent === "number" && o.min_delta_percent > 0
+              ? { minDeltaPercent: o.min_delta_percent }
+              : {}),
           }))
         : [];
       state.objectives = normalizedObjectives;
@@ -2125,22 +2169,24 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       // Read config limits from config file (config always in ctx.cwd)
       refreshConfigLimits(ctx.cwd, state);
 
-      // Write config header to jsonl (append for re-init, create for first)
+      // Persist config to Pi's native session tree (primary source of truth),
+      // exclude .auto/ in .git/info/exclude, and write a gitignored .auto/log.jsonl mirror.
       const workDir = resolveWorkDir(ctx.cwd);
+      ensureAutoGitExcluded(workDir, AUTO_DIR);
+      const configPayload: Record<string, unknown> = {
+        name: state.name,
+        metricName: state.metricName,
+        metricUnit: state.metricUnit,
+        bestDirection: state.bestDirection,
+      };
+      if (state.objectives.length >= 2) {
+        configPayload.objectives = state.objectives;
+      }
+      pi.appendEntry(CONFIG_ENTRY_TYPE, configPayload);
       try {
         const jsonlPath = autoresearchJsonlPath(workDir);
         ensureParentDir(jsonlPath);
-        const configObj: Record<string, unknown> = {
-          type: "config",
-          name: state.name,
-          metricName: state.metricName,
-          metricUnit: state.metricUnit,
-          bestDirection: state.bestDirection,
-        };
-        if (state.objectives.length >= 2) {
-          configObj.objectives = state.objectives;
-        }
-        const config = JSON.stringify(configObj);
+        const config = JSON.stringify({ type: "config", ...configPayload });
         if (fs.existsSync(jsonlPath)) {
           fs.appendFileSync(jsonlPath, config + "\n");
         } else {
@@ -2810,12 +2856,15 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         }
       }
 
-      // Append run entry to .auto/log.jsonl
+      // Persist run entry to Pi's native session tree (primary source of truth)
+      // and mirror to gitignored .auto/log.jsonl (never committed to code branches!).
+      ensureAutoGitExcluded(workDir, AUTO_DIR);
       const jsonlEntry: Record<string, unknown> = {
         run: state.results.length,
         ...experiment,
       };
       if (!mergedASI) delete jsonlEntry.asi;
+      pi.appendEntry(RUN_ENTRY_TYPE, jsonlEntry);
       const jsonlLine = JSON.stringify(jsonlEntry);
 
       try {
@@ -2824,7 +2873,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         fs.appendFileSync(jsonlPath, jsonlLine + "\n");
         broadcastDashboardUpdate(workDir);
       } catch (e) {
-        gitSummary += `\n⚠️ Failed to write .auto/log.jsonl: ${e instanceof Error ? e.message : String(e)}`;
+        gitSummary += `\n⚠️ Failed to write .auto/log.jsonl mirror: ${e instanceof Error ? e.message : String(e)}`;
       }
 
       const segRuns = currentResults(state.results, state.currentSegment);
@@ -2837,39 +2886,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
               ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
               : "primary metric did not improve over best";
         gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
-      }
-
-      // Always commit .auto/ (and legacy autoresearch.* files) on every logged run
-      try {
-        const execOpts = { cwd: workDir, timeout: 10000 };
-        const sessionPaths: string[] = [];
-        if (fs.existsSync(path.join(workDir, AUTO_DIR))) sessionPaths.push(AUTO_DIR);
-        try {
-          for (const entry of fs.readdirSync(workDir)) {
-            if (entry.startsWith("autoresearch.")) sessionPaths.push(entry);
-          }
-        } catch {
-          // ignore
-        }
-        if (sessionPaths.length > 0) {
-          const stageAuto = await pi.exec("git", ["add", "-A", "--", ...sessionPaths], execOpts);
-          if (stageAuto.code === 0) {
-            const diffAuto = await pi.exec("git", ["diff", "--cached", "--quiet", "--", ...sessionPaths], execOpts);
-            if (diffAuto.code !== 0) {
-              const autoMsg = `chore(autoresearch): #${state.results.length} ${status} — ${description}`;
-              const commitAuto = await pi.exec("git", ["commit", "-m", autoMsg, "--", ...sessionPaths], execOpts);
-              if (commitAuto.code === 0) {
-                const firstLine = (commitAuto.stdout + commitAuto.stderr).trim().split("\n")[0] || "";
-                gitSummary += `\n📝 Git (.auto): committed learnings — ${firstLine}`;
-              } else {
-                const errOut = (commitAuto.stdout + commitAuto.stderr).trim();
-                gitSummary += `\n⚠️ Git (.auto) commit failed (exit ${commitAuto.code}): ${errOut.slice(0, 200)}`;
-              }
-            }
-          }
-        }
-      } catch (e) {
-        gitSummary += `\n⚠️ Git (.auto) commit error: ${e instanceof Error ? e.message : String(e)}`;
       }
 
       // Build concise, informative LLM response

@@ -266,12 +266,12 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     const keepSha = keepRes.details.experiment.commit;
     const keepFiles = (await runRealExec("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", keepSha], { cwd })).stdout.trim().split("\n");
     assert.deepEqual(keepFiles, ["app.txt"]);
+    // Code branch stays 100% pure code commits (.auto/ is excluded in .git/info/exclude; log lives in Pi session tree)
     const headMsgAfterKeep = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
-    assert.match(headMsgAfterKeep, /^chore\(autoresearch\): #1 keep/);
+    assert.equal(headMsgAfterKeep, "v1 improvement");
     assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
 
-    // 2. Discard: leave code intact (no destructive revert), commit ONLY .auto/ learnings,
-    // and print reason + revert command + full run log path!
+    // 2. Discard: leave code intact (no destructive revert), zero git commits on code branch!
     await writeFile(join(cwd, "app.txt"), "bad-code\n");
     await writeFile(join(cwd, "scratch.tmp"), "untracked\n");
     await runRealExec("git", ["add", "app.txt"], { cwd });
@@ -288,9 +288,7 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     assert.doesNotMatch(discRes.content[0].text, /git checkout -- \./);
     assert.match(discRes.content[0].text, /Full run log:/);
     const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
-    assert.match(headMsgAfterDiscard, /^chore\(autoresearch\): #2 discard/);
-    const discardFiles = (await runRealExec("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], { cwd })).stdout.trim().split("\n").sort();
-    assert.deepEqual(discardFiles, [".auto/ideas.md", ".auto/log.jsonl"]);
+    assert.equal(headMsgAfterDiscard, "v1 improvement");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
