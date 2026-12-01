@@ -1121,6 +1121,23 @@ for (const [label, command] of [
   }
 }
 
+test("reading autoresearch-create/SKILL.md via tool_call activates gated tools even after pause/off", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-read-"));
+  try {
+    const harness = createHarness({ cwd });
+    await harness.handlers.get("session_start")({}, harness.ctx);
+    assert.deepEqual(harness.activeTools(), []);
+
+    await harness.handlers.get("tool_call")(
+      { toolName: "read", input: { path: "/any/skills/autoresearch-create/SKILL.md" } },
+      harness.ctx,
+    );
+    assert.deepEqual(harness.activeTools().sort(), ["init_experiment", "run_experiment"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("before_agent_start system prompt section is cache-invariant when .auto/ideas.md or .auto/checks.sh change", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-cache-"));
   try {

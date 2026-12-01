@@ -1324,8 +1324,15 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   const failureStreakOf = (runtime: AutoresearchRuntime): number =>
     countConsecutiveDiscardOrCrashResults(runtime.state);
 
-  const hasSessionLog = (ctx: ExtensionContext): boolean =>
-    fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)));
+  const hasSessionLog = (ctx: ExtensionContext): boolean => {
+    const branchEntries = ctx.sessionManager.getBranch() as unknown as Array<{
+      type?: string;
+      customType?: string;
+      data?: unknown;
+    }>;
+    if (reconstructFromSessionBranch(branchEntries) !== null) return true;
+    return fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)));
+  };
 
   // Session files can appear after startup (the create skill writes them) and
   // can be deleted to stop. Looked for before a run starts and when a turn completes.
@@ -1957,6 +1964,17 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   pi.on("input", async (event, ctx) => {
     if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
+  });
+
+  // When Pi loads the autoresearch-create skill autonomously via `read` on SKILL.md
+  // (e.g. from a natural-language request instead of /skill:autoresearch-create),
+  // activate init_experiment & run_experiment immediately for the next tool call.
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName !== "read") return;
+    const rawPath = (event.input as { path?: unknown } | undefined)?.path;
+    if (typeof rawPath === "string" && rawPath.replace(/\\/g, "/").endsWith("/autoresearch-create/SKILL.md")) {
+      await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
+    }
   });
 
   pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
