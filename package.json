@@ -45,7 +45,8 @@
     "package.json"
   ],
   "scripts": {
-    "test": "node --experimental-strip-types --test tests/*.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "model": "node formal/check.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
