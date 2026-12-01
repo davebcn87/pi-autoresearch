@@ -3157,6 +3157,19 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       const buildOverlayContent = (renderWidth: number): string[] => {
         const content = renderDashboardLines(state, renderWidth, theme, 0);
+        const segRuns = currentResults(state.results, state.currentSegment);
+        const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 32);
+        if (spark) {
+          const insertAt = content.findIndex(
+            (l) => l.includes("#") && l.includes("commit") && l.includes("status")
+          );
+          const histLine = truncateToWidth(`  ${theme.fg("muted", "History:")}  ${spark}`, renderWidth);
+          if (insertAt >= 0) {
+            content.splice(insertAt, 0, histLine, "");
+          } else {
+            content.push(histLine);
+          }
+        }
         if (runtime.benchmark) {
           const elapsed = formatElapsed(Date.now() - runtime.benchmark.startedAt);
           const frame = SPINNER[spinnerFrame % SPINNER.length];
