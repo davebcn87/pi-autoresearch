@@ -1139,6 +1139,28 @@ test("invoking or reading any active autoresearch skill (create/hooks, not final
     }
   }
 
+  // Even when previously paused, reading autoresearch-create/SKILL.md leaves autoresearch active (not paused)
+  const pausedCwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-unpause-"));
+  try {
+    await writeSameCwdLog(pausedCwd);
+    await writeFile(join(pausedCwd, ".auto/prompt.md"), "# Optimize TPS\n");
+    const harness = createHarness({ cwd: pausedCwd });
+    await harness.handlers.get("session_start")({}, harness.ctx);
+    await harness.commands.get("autoresearch").handler("pause", harness.ctx);
+    assert.deepEqual(harness.activeTools(), []);
+    assert.equal(harness.statuses.at(-1)?.value, "autoresearch paused");
+
+    await harness.handlers.get("tool_call")(
+      { toolName: "read", input: { path: "/any/skills/autoresearch-create/SKILL.md" } },
+      harness.ctx,
+    );
+    assert.deepEqual(harness.activeTools().sort(), ["init_experiment", "run_experiment"]);
+    assert.equal(harness.statuses.at(-1)?.value, undefined, "paused status must be cleared");
+    assert.equal(harness.appendedEntries.at(-1)?.data?.active, true);
+  } finally {
+    await rm(pausedCwd, { recursive: true, force: true });
+  }
+
   // finalize skill must NOT activate the experiment tools
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-fin-"));
   try {
