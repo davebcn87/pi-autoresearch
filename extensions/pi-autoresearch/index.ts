@@ -4173,6 +4173,19 @@ function buildHistoryAnnotations(
         return;
       }
 
+      if (command === "create" || command.startsWith("create ")) {
+        const goal = command === "create" ? "" : trimmedArgs.slice("create".length).trim();
+        await dispatch(ctx, {
+          type: "start_requested",
+          aborting: isAborting(ctx),
+          resume: false,
+          resumable: true,
+          playbook: false,
+          goal,
+        });
+        return;
+      }
+
       if (command === "finalize") {
         await dispatch(ctx, {
           type: "finalize_requested",
@@ -4212,6 +4225,34 @@ function buildHistoryAnnotations(
         resumable: playbook || hasSessionLog(ctx),
         playbook,
         goal: resume || command === "on" ? "" : trimmedArgs,
+      });
+    },
+  });
+
+  // Explicit skill-backed command aliases so /autoresearch:create and /autoresearch:finalize
+  // directly own the lifecycle transition and dispatch their corresponding skills.
+  pi.registerCommand("autoresearch:create", {
+    description: "Start a new autoresearch session using the autoresearch-create skill",
+    handler: async (args, ctx) => {
+      await dispatch(ctx, {
+        type: "start_requested",
+        aborting: isAborting(ctx),
+        resume: false,
+        resumable: true,
+        playbook: false,
+        goal: (args ?? "").trim(),
+      });
+    },
+  });
+
+  pi.registerCommand("autoresearch:finalize", {
+    description: "Stop the autoresearch loop and run the autoresearch-finalize skill",
+    handler: async (_args, ctx) => {
+      await dispatch(ctx, {
+        type: "finalize_requested",
+        busy: isBusy(ctx),
+        logged: hasLoggedExperiment(ctx.cwd),
+        playbook: hasAutoresearchRules(ctx),
       });
     },
   });

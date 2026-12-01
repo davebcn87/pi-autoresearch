@@ -956,7 +956,7 @@ test("/autoresearch offers completions for every subcommand", () => {
   const complete = harness.commands.get("autoresearch").getArgumentCompletions;
 
   assert.ok(complete);
-  assert.deepEqual(complete("")?.map((item) => item.value), ["off", "pause", "resume", "finalize", "clear", "export", "dashboard", "config", "help"]);
+  assert.deepEqual(complete("")?.map((item) => item.value), ["create", "off", "pause", "resume", "finalize", "clear", "export", "dashboard", "config", "help"]);
   assert.deepEqual(complete("fin")?.map((item) => item.value), ["finalize"]);
   assert.deepEqual(complete("exp")?.map((item) => item.value), ["export"]);
   assert.deepEqual(complete("dash")?.map((item) => item.value), ["dashboard"]);
@@ -971,6 +971,7 @@ test("no offered subcommand is mistaken for a research goal", async () => {
     .commands.get("autoresearch").getArgumentCompletions;
 
   for (const { value: subcommand } of complete("")) {
+    if (subcommand === "create") continue;
     const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-cwd-"));
     try {
       const harness = createHarness({ cwd });
@@ -1046,7 +1047,7 @@ test("/autoresearch help and its aliases show usage instead of starting a sessio
 
     assert.equal(harness.sentMessages.length, 0, `"${alias}" started a research session`);
     assert.equal(harness.appendedEntries.length, 0);
-    assert.match(harness.notifications.at(-1).message, /^Usage: \/autoresearch \[off\|pause\|resume\|finalize\|/);
+    assert.match(harness.notifications.at(-1).message, /^Usage: \/autoresearch \[create\|off\|pause\|resume\|finalize\|/);
   }
 });
 

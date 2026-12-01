@@ -9,6 +9,7 @@ export interface Subcommand {
 }
 
 export const SUBCOMMANDS: readonly Subcommand[] = [
+  { name: "create", description: "Start a new autoresearch session using the autoresearch-create skill." },
   { name: "off", description: "Pause when a playbook exists (legacy alias); use finalize to stop." },
   { name: "pause", description: "Pause the loop, keeping its state and a visible paused indicator." },
   { name: "resume", description: "Resume the paused experiment loop." },
