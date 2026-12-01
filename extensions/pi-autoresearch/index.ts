@@ -454,21 +454,27 @@ const CONSECUTIVE_FAIL_TIP_THRESHOLD = 5;
 
 export function buildExperimentTips(opts: {
   durationSeconds: number;
+  timeGoalSeconds?: number;
   consecutiveNonKeep: number;
   lastGoodSha: string;
   hasCustomTimingSpans: boolean;
   longestPole?: string;
 }): string[] {
   const tips: string[] = [];
+  const goalSecs =
+    typeof opts.timeGoalSeconds === "number" && opts.timeGoalSeconds > 0
+      ? opts.timeGoalSeconds
+      : SLOW_RUN_THRESHOLD_SECS;
 
-  if (opts.durationSeconds > SLOW_RUN_THRESHOLD_SECS) {
+  if (opts.durationSeconds > goalSecs) {
     const mins = (opts.durationSeconds / 60).toFixed(1);
+    const goalMins = (goalSecs / 60).toFixed(goalSecs % 60 === 0 ? 0 : 1);
     const poleNote = opts.longestPole ? ` Longest pole: ${opts.longestPole}.` : "";
     const markerNote = opts.hasCustomTimingSpans
       ? ""
       : " Consider adding `TIMING start <stage>` / `TIMING end <stage>` markers in `.auto/measure.sh` to pinpoint where time goes.";
     tips.push(
-      `⏱️ Slow run (${mins}m > 5m target): optimize \`.auto/measure.sh\` to reach benchmarkable signal faster.${poleNote}${markerNote}`
+      `⏱️ Slow run (${mins}m > ${goalMins}m target): optimize \`.auto/measure.sh\` to reach benchmarkable signal faster (or raise \`experimentTimeGoalSeconds\` in \`.auto/config.json\`).${poleNote}${markerNote}`
     );
   }
 
@@ -559,6 +565,7 @@ interface AutoresearchConfig {
   compactAtPercent?: number | false;
   compactAtTokens?: number | false;
   workingDir?: string;
+  experimentTimeGoalSeconds?: number;
 }
 
 /** Read the config file (.auto/config.json, legacy autoresearch.config.json) from the given directory (always ctx.cwd) */
@@ -570,6 +577,14 @@ function readConfig(cwd: string): AutoresearchConfig {
   } catch {
     return {};
   }
+}
+
+/** Read experiment time goal in seconds from config (defaults to 300s / 5m). */
+function readExperimentTimeGoalSeconds(cwd: string): number {
+  const config = readConfig(cwd);
+  return (typeof config.experimentTimeGoalSeconds === "number" && Number.isFinite(config.experimentTimeGoalSeconds) && config.experimentTimeGoalSeconds > 0)
+    ? config.experimentTimeGoalSeconds
+    : SLOW_RUN_THRESHOLD_SECS;
 }
 
 /** Read maxExperiments from the config file (if it exists) */
@@ -2843,6 +2858,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         : undefined;
       const coachingTips = buildExperimentTips({
         durationSeconds,
+        timeGoalSeconds: readExperimentTimeGoalSeconds(ctx.cwd),
         consecutiveNonKeep,
         lastGoodSha,
         hasCustomTimingSpans,

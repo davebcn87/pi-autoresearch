@@ -23,7 +23,29 @@ test("buildExperimentTips coaches slow runs (>5m) with longest pole and TIMING m
   assert.equal(tips.length, 1);
   assert.match(tips[0], /Slow run \(6\.0m > 5m target\)/);
   assert.match(tips[0], /Longest pole: build \(4m 10s\)/);
+  assert.match(tips[0], /experimentTimeGoalSeconds/);
   assert.match(tips[0], /TIMING start <stage>/);
+});
+
+test("buildExperimentTips respects custom timeGoalSeconds from config", () => {
+  const ok = buildExperimentTips({
+    durationSeconds: 500,
+    timeGoalSeconds: 600,
+    consecutiveNonKeep: 0,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+  });
+  assert.deepEqual(ok, []);
+
+  const slow = buildExperimentTips({
+    durationSeconds: 720,
+    timeGoalSeconds: 600,
+    consecutiveNonKeep: 0,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+  });
+  assert.equal(slow.length, 1);
+  assert.match(slow[0], /Slow run \(12\.0m > 10m target\)/);
 });
 
 test("buildExperimentTips coaches 5+ consecutive non-keep runs with learning capture + safe revert command", () => {
