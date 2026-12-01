@@ -72,8 +72,8 @@ test("off with a playbook pauses instead, and an idle loop stops without an abor
 test("a compaction at turn end makes the next iteration log its own experiment", () => {
   const [state, effects] = step(running(logged()), turnEnd({ compactEvery: 1 }));
   assert.deepEqual(effects, [{ type: "continue", turn: 1, compact: true, compacted: true }]);
-  assert.equal(state.counts.logged, false);
-  assert.equal(state.counts.sinceCompaction, 0);
+  assert.equal(state.logged, false);
+  assert.equal(state.sinceCompaction, 0);
 
   const [idle, none] = step(state, beforeSettle());
   assert.equal(idle.phase, "idle");
@@ -235,6 +235,18 @@ test("finalize stops, waits for the abort to settle, then loads the skill", () =
   assert.deepEqual(types(effects), ["record", "abort", "stop_dashboard", "clear_ui", "notify", "await_idle", "notify", "load_finalize_skill"]);
   assert.deepEqual(types(step(init(), finalize)[1]), ["notify", "load_finalize_skill"]);
   assert.deepEqual(step(init(), { ...finalize, logged: false })[1], [{ type: "notify", message: "nothing_to_finalize" }]);
+});
+
+test("each phase carries only what it can use", () => {
+  const fields = (state) => Object.keys(state).sort().join(" ");
+  const on = running(logged());
+  assert.equal(fields(on), "compacted filesSeen logged loggedThisTurn phase resumes sinceCompaction staleAbort");
+  assert.equal(fields(step(on, settled(false))[0]), "compacted filesSeen phase resumes sinceCompaction staleAbort");
+  assert.equal(fields(step(on, settled(true))[0]), "filesSeen phase sinceCompaction");
+  assert.equal(fields(step(on, { type: "off_requested", busy: true, playbook: false })[0]), "filesSeen phase");
+  // What the conversation holds outlives a pause; what the run held does not.
+  const resumed = run([settled(true), start(), AGENT_START], on).state;
+  assert.deepEqual([resumed.sinceCompaction, resumed.logged, resumed.loggedThisTurn, resumed.resumes], [1, false, false, 0]);
 });
 
 test("a restore rebuilds the mode from what was recorded", () => {

@@ -266,7 +266,7 @@ TypeOK ==
     /\ record \in {"none", "on", "off", "paused"}
 
 \* The loop never asks for more continuations than its limit without the user starting it again.
-BoundedResumes == CountsOf(loop).resumes <= ResumeLimit
+BoundedResumes == IsOn(loop) => loop.resumes <= ResumeLimit
 
 \* Once the user stops or pauses the loop, or presses Esc, it stays off until they start it.
 StopMeansStop == halted => ~IsOn(loop)

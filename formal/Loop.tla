@@ -14,9 +14,7 @@ CONSTANTS
     FailureLimit    \* LIMITS.failureStreak: consecutive discards or crashes it tolerates
 
 ----------------------------------------------------------------------------
-(* State *)
-
-Zero == [logged |-> FALSE, sinceCompaction |-> 0, resumes |-> 0, loggedThisTurn |-> FALSE]
+(* State: each phase carries only what it can use *)
 
 InitState == [phase |-> "off", filesSeen |-> FALSE]
 
@@ -24,15 +22,26 @@ IsOn(s) == s.phase \in {"idle", "running"}
 
 Off(s)      == [phase |-> "off", filesSeen |-> s.filesSeen]
 Stopping(s) == [phase |-> "stopping", filesSeen |-> s.filesSeen]
-Paused(s, counts) == [phase |-> "paused", filesSeen |-> s.filesSeen, counts |-> counts]
-EngagedWith(phase, s, counts, compacted, staleAbort) ==
-    [phase |-> phase, filesSeen |-> s.filesSeen, counts |-> counts, compacted |-> compacted,
-     staleAbort |-> staleAbort]
-\* staleAbort is carried from an engaged state.
-Engaged(phase, s, counts, compacted) ==
-    EngagedWith(phase, s, counts, compacted, IF IsOn(s) THEN s.staleAbort ELSE FALSE)
+Paused(s, sinceCompaction) ==
+    [phase |-> "paused", filesSeen |-> s.filesSeen, sinceCompaction |-> sinceCompaction]
+\* p holds sinceCompaction, resumes, compacted and staleAbort; a run in flight also logged and loggedThisTurn.
+Idle(s, p) ==
+    [phase |-> "idle", filesSeen |-> s.filesSeen, sinceCompaction |-> p.sinceCompaction,
+     resumes |-> p.resumes, compacted |-> p.compacted, staleAbort |-> p.staleAbort]
+Running(s, p) ==
+    [phase |-> "running", filesSeen |-> s.filesSeen, sinceCompaction |-> p.sinceCompaction,
+     resumes |-> p.resumes, compacted |-> p.compacted, staleAbort |-> p.staleAbort,
+     logged |-> p.logged, loggedThisTurn |-> p.loggedThisTurn]
 
-CountsOf(s) == IF s.phase \in {"off", "stopping"} THEN Zero ELSE s.counts
+SinceCompactionOf(s) == IF s.phase \in {"off", "stopping"} THEN 0 ELSE s.sinceCompaction
+LoggedIn(s)          == s.phase = "running" /\ s.logged
+LoggedThisTurnIn(s)  == s.phase = "running" /\ s.loggedThisTurn
+
+\* A loop the user just turned on: nothing counted yet but what the conversation holds.
+TurnedOn(s, busy, aborting) ==
+    LET fresh == [sinceCompaction |-> SinceCompactionOf(s), resumes |-> 0, compacted |-> FALSE,
+                  staleAbort |-> aborting, logged |-> FALSE, loggedThisTurn |-> FALSE]
+    IN IF busy THEN Running(s, fresh) ELSE Idle(s, fresh)
 
 ----------------------------------------------------------------------------
 (* Effect *)
@@ -72,8 +81,8 @@ Stopped(cause) == [type |-> "notify_stopped", limit |-> cause.limit, count |-> c
 
 OnRestored(e) ==
     LET seen == [filesSeen |-> e.files] IN
-    CASE e.mode = "on"     -> Stay(EngagedWith("idle", seen, Zero, FALSE, FALSE))
-      [] e.mode = "paused" -> Stay(Paused(seen, Zero))
+    CASE e.mode = "on"     -> Stay(TurnedOn(Off(seen), FALSE, FALSE))
+      [] e.mode = "paused" -> Stay(Paused(seen, 0))
       [] OTHER             -> Stay(Off(seen))
 
 \* Deleting .auto is an explicit stop, from a paused session too. Files that
@@ -85,77 +94,80 @@ OnFilesObserved(s, e) ==
               IF s.phase = "running" THEN To(Stopping(gone), <<Abort>>) ELSE Stay(Off(gone))
     ELSE LET seen == [s EXCEPT !.filesSeen = TRUE] IN
          IF s.phase # "off" \/ e.mode = "off" THEN Stay(seen)
-         ELSE IF e.mode = "paused" THEN Stay(Paused(seen, Zero))
+         ELSE IF e.mode = "paused" THEN Stay(Paused(seen, 0))
          ELSE To(seen, <<ReloadSession(e.atTurnEnd)>>)
 
 OnReloaded(s, e) ==
     IF s.phase # "off" THEN Stay(s)
     ELSE LET repair == e.atTurnEnd /\ StopCause(0, e.failureStreak) = NoCause IN
-         To(EngagedWith(IF e.busy THEN "running" ELSE "idle", s, Zero, FALSE, e.aborting),
+         To(TurnedOn(s, e.busy, e.aborting),
             <<Record("on"), Notify("recovered")>> \o (IF repair THEN <<RepairTurn>> ELSE <<>>))
 
 ----------------------------------------------------------------------------
 (* Pi's run *)
 
-OnAgentStart(s) == IF IsOn(s) THEN Stay([s EXCEPT !.phase = "running"]) ELSE Stay(s)
+OnAgentStart(s) ==
+    IF IsOn(s)
+    THEN Stay(Running(s, [sinceCompaction |-> s.sinceCompaction, resumes |-> s.resumes,
+                          compacted |-> s.compacted, staleAbort |-> s.staleAbort,
+                          logged |-> LoggedIn(s), loggedThisTurn |-> LoggedThisTurnIn(s)]))
+    ELSE Stay(s)
 
 \* A compaction is only asked for at the end of a turn that logged an experiment:
 \* the only boundary where the tree is committed or reverted.
 OnTurnEnd(s, e) ==
-    IF s.phase \in {"off", "stopping"} THEN Stay(s)
-    ELSE LET counts == [s.counts EXCEPT !.loggedThisTurn = FALSE] IN
-    IF s.phase = "paused" THEN Stay(Paused(s, counts))
-    ELSE LET clean == s.counts.loggedThisTurn /\ s.phase = "running" /\ e.outcome = "completed"
-             due   == \/ (e.compactEvery # 0 /\ counts.sinceCompaction >= e.compactEvery)
-                      \/ (e.contextOverLimit /\ counts.sinceCompaction > 0)
-             fresh == [counts EXCEPT !.logged = FALSE, !.sinceCompaction = 0]
-             cause == StopCause(counts.resumes, e.failureStreak)
-             turn  == counts.resumes + 1
+    IF s.phase # "running" THEN Stay(s)
+    ELSE LET ended == [s EXCEPT !.loggedThisTurn = FALSE]
+             clean == s.loggedThisTurn /\ e.outcome = "completed"
+             due   == \/ (e.compactEvery # 0 /\ s.sinceCompaction >= e.compactEvery)
+                      \/ (e.contextOverLimit /\ s.sinceCompaction > 0)
+             fresh == [ended EXCEPT !.logged = FALSE, !.sinceCompaction = 0, !.compacted = FALSE]
+             cause == StopCause(s.resumes, e.failureStreak)
+             turn  == s.resumes + 1
          IN
-         IF ~(clean /\ due) THEN Stay([s EXCEPT !.counts = counts])
+         IF ~(clean /\ due) THEN Stay(ended)
          ELSE IF cause # NoCause
               THEN IF e.playbook
-                   THEN To(Paused(s, fresh), <<Record("paused"), Stopped(cause)>>)
-                   ELSE To(Engaged("running", s, fresh, FALSE), <<Stopped(cause)>>)
-              ELSE To(Engaged("running", s, [fresh EXCEPT !.resumes = turn], FALSE),
-                      <<Continue(turn, TRUE, TRUE)>>)
+                   THEN To(Paused(s, 0), <<Record("paused"), Stopped(cause)>>)
+                   ELSE To(fresh, <<Stopped(cause)>>)
+              ELSE To([fresh EXCEPT !.resumes = turn], <<Continue(turn, TRUE, TRUE)>>)
 
 \* A run that only chatted never continues itself. An error has already used
 \* up Pi's retries, so it pauses instead of starting them over.
 OnBeforeSettle(s, e) ==
     IF ~IsOn(s) THEN Stay(s)
-    ELSE LET counts == [s.counts EXCEPT !.logged = FALSE]
-             cause  == StopCause(counts.resumes, e.failureStreak)
-             turn   == counts.resumes + 1
+    ELSE LET settling == [s EXCEPT !.compacted = FALSE]
+             cause    == StopCause(s.resumes, e.failureStreak)
+             turn     == s.resumes + 1
          IN
-         IF e.outcome # "completed" THEN To(Paused(s, counts), <<Record("paused")>>)
-         ELSE IF ~s.compacted /\ ~s.counts.logged THEN Stay(Engaged("idle", s, s.counts, FALSE))
+         IF e.outcome # "completed" THEN To(Paused(s, s.sinceCompaction), <<Record("paused")>>)
+         ELSE IF ~s.compacted /\ ~LoggedIn(s) THEN Stay(Idle(s, settling))
          ELSE IF cause # NoCause
               THEN IF e.playbook
-                   THEN To(Paused(s, counts), <<Record("paused"), Stopped(cause)>>)
-                   ELSE To(Engaged("idle", s, counts, FALSE), <<Stopped(cause)>>)
-              ELSE To(Engaged("running", s, [counts EXCEPT !.resumes = turn], FALSE),
+                   THEN To(Paused(s, s.sinceCompaction), <<Record("paused"), Stopped(cause)>>)
+                   ELSE To(Idle(s, settling), <<Stopped(cause)>>)
+              ELSE To(Running(s, [sinceCompaction |-> s.sinceCompaction, resumes |-> turn,
+                                  compacted |-> FALSE, staleAbort |-> s.staleAbort,
+                                  logged |-> FALSE, loggedThisTurn |-> LoggedThisTurnIn(s)]),
                       <<Continue(turn, FALSE, s.compacted)>>)
 
 \* Esc is a pause: nothing restarts until the user says so. An abort from before
 \* the loop was turned on is not that Esc.
 OnSettled(s, e) ==
-    CASE s.phase = "off"      -> Stay(s)
-      [] s.phase = "stopping" -> Stay(Off(s))
+    CASE s.phase = "stopping" -> Stay(Off(s))
+      [] ~IsOn(s)             -> Stay(s)
       [] OTHER ->
-         LET counts == [s.counts EXCEPT !.logged = FALSE] IN
-         IF s.phase = "paused" THEN Stay(Paused(s, counts))
-         ELSE IF e.aborted /\ ~s.staleAbort THEN To(Paused(s, counts), <<Record("paused")>>)
-         ELSE Stay(EngagedWith("idle", s, counts, FALSE, FALSE))
+         IF e.aborted /\ ~s.staleAbort THEN To(Paused(s, s.sinceCompaction), <<Record("paused")>>)
+         ELSE Stay(Idle(s, [s EXCEPT !.compacted = FALSE, !.staleAbort = FALSE]))
 
 OnCompacted(s, e) ==
-    IF s.phase \in {"off", "stopping"} THEN Stay(s)
-    ELSE LET counts == [s.counts EXCEPT !.sinceCompaction = 0] IN
-         IF s.phase = "paused" THEN Stay(Paused(s, counts))
-         ELSE IF e.willRetry THEN Stay([s EXCEPT !.counts = counts])
-         ELSE IF e.reason = "manual" \/ (s.phase # "running" /\ e.idle)
-              THEN To(Paused(s, counts), <<Record("paused")>>)
-              ELSE Stay([s EXCEPT !.counts = counts, !.compacted = TRUE])
+    CASE s.phase \in {"off", "stopping"} -> Stay(s)
+      [] s.phase = "paused"              -> Stay(Paused(s, 0))
+      [] OTHER ->
+         IF e.willRetry THEN Stay([s EXCEPT !.sinceCompaction = 0])
+         ELSE IF e.reason = "manual" \/ (s.phase = "idle" /\ e.idle)
+              THEN To(Paused(s, 0), <<Record("paused")>>)
+              ELSE Stay([s EXCEPT !.sinceCompaction = 0, !.compacted = TRUE])
 
 OnCompactFailed(s) == IF IsOn(s) THEN Stay([s EXCEPT !.compacted = FALSE]) ELSE Stay(s)
 
@@ -163,23 +175,26 @@ OnCompactFailed(s) == IF IsOn(s) THEN Stay([s EXCEPT !.compacted = FALSE]) ELSE 
 (* The tools *)
 
 OnInitialized(s, e) ==
-    LET kept   == CountsOf(s)
-        counts == IF e.reinit THEN [kept EXCEPT !.sinceCompaction = 0] ELSE kept
-    IN To(Engaged("running", s, counts, FALSE),
-          <<Record("on")>> \o (IF IsOn(s) THEN <<>> ELSE <<Announce>>))
+    LET since == IF e.reinit THEN 0 ELSE SinceCompactionOf(s) IN
+    IF IsOn(s)
+    THEN To(Running(s, [sinceCompaction |-> since, resumes |-> s.resumes, compacted |-> FALSE,
+                        staleAbort |-> s.staleAbort, logged |-> LoggedIn(s),
+                        loggedThisTurn |-> LoggedThisTurnIn(s)]),
+            <<Record("on")>>)
+    ELSE To(Running(s, [sinceCompaction |-> since, resumes |-> 0, compacted |-> FALSE,
+                        staleAbort |-> FALSE, logged |-> FALSE, loggedThisTurn |-> FALSE]),
+            <<Record("on"), Announce>>)
 
 \* A run_experiment still in flight when the loop was paused or stopped changes
 \* nothing. An iteration limit must not leave a playbook-backed loop silently off.
 OnLogged(s, e) ==
     IF ~IsOn(s) THEN Stay(s)
     ELSE IF e.limitReached
-         THEN IF e.playbook THEN To(Paused(s, Zero), <<Record("paused"), Abort>>)
+         THEN IF e.playbook THEN To(Paused(s, 0), <<Record("paused"), Abort>>)
               ELSE To(Stopping(s), <<Record("off"), Abort>>)
-    ELSE To(Engaged("running", s,
-                    [s.counts EXCEPT !.logged = TRUE,
-                                     !.sinceCompaction = @ + 1,
-                                     !.loggedThisTurn = TRUE],
-                    s.compacted),
+    ELSE To(Running(s, [sinceCompaction |-> s.sinceCompaction + 1, resumes |-> s.resumes,
+                        compacted |-> s.compacted, staleAbort |-> s.staleAbort,
+                        logged |-> TRUE, loggedThisTurn |-> TRUE]),
             <<Announce>>)
 
 ----------------------------------------------------------------------------
@@ -187,15 +202,13 @@ OnLogged(s, e) ==
 
 OnCreateSkill(s, e) ==
     IF IsOn(s) \/ s.phase = "stopping" THEN Stay(s)
-    ELSE To(EngagedWith(IF e.busy THEN "running" ELSE "idle", s, [CountsOf(s) EXCEPT !.resumes = 0],
-                        FALSE, e.aborting),
-            <<Record("on"), Notify("create_skill_started")>>)
+    ELSE To(TurnedOn(s, e.busy, e.aborting), <<Record("on"), Notify("create_skill_started")>>)
 
+\* An aborted run never drains its queue: the kickoff waits for it to settle.
 OnStart(s, e) ==
     IF e.resume /\ ~e.resumable THEN To(s, <<Notify("nothing_to_resume")>>)
     ELSE IF IsOn(s) THEN To(s, <<Notify("already_active")>>)
-    \* An aborted run never drains its queue: the kickoff waits for it to settle.
-    ELSE To(EngagedWith("idle", s, [CountsOf(s) EXCEPT !.resumes = 0], FALSE, e.aborting),
+    ELSE To(TurnedOn(s, FALSE, e.aborting),
             <<Record("on"),
               Notify(IF e.playbook THEN "started_with_playbook" ELSE "started_with_create_skill")>>
             \o (IF e.aborting THEN <<AwaitIdle>> ELSE <<>>)
@@ -204,8 +217,7 @@ OnStart(s, e) ==
 AbortIfRunning(s, busy) == IF busy \/ s.phase = "running" THEN <<Abort>> ELSE <<>>
 
 OnPause(s, busy, then) ==
-    To(Paused(s, [Zero EXCEPT !.resumes = CountsOf(s).resumes]),
-       <<Record("paused")>> \o AbortIfRunning(s, busy) \o then)
+    To(Paused(s, 0), <<Record("paused")>> \o AbortIfRunning(s, busy) \o then)
 
 OnStop(s, busy, then) ==
     LET aborting == AbortIfRunning(s, busy) IN
@@ -262,14 +274,15 @@ CONSTANTS
     MaxSinceCompaction,  \* how far the model counts experiments since a compaction
     CompactEvery         \* the one compaction cadence the model tries (0 is "never")
 
-CountsSet == [logged : BOOLEAN, sinceCompaction : 0..MaxSinceCompaction,
-              resumes : 0..ResumeLimit, loggedThisTurn : BOOLEAN]
+Sizes == 0..MaxSinceCompaction
 
 States ==
          [phase : {"off", "stopping"}, filesSeen : BOOLEAN]
-    \cup [phase : {"paused"}, filesSeen : BOOLEAN, counts : CountsSet]
-    \cup [phase : {"idle", "running"}, filesSeen : BOOLEAN, counts : CountsSet, compacted : BOOLEAN,
-          staleAbort : BOOLEAN]
+    \cup [phase : {"paused"}, filesSeen : BOOLEAN, sinceCompaction : Sizes]
+    \cup [phase : {"idle"}, filesSeen : BOOLEAN, sinceCompaction : Sizes, resumes : 0..ResumeLimit,
+          compacted : BOOLEAN, staleAbort : BOOLEAN]
+    \cup [phase : {"running"}, filesSeen : BOOLEAN, sinceCompaction : Sizes, resumes : 0..ResumeLimit,
+          compacted : BOOLEAN, staleAbort : BOOLEAN, logged : BOOLEAN, loggedThisTurn : BOOLEAN]
 
 Outcomes == {"completed", "aborted", "error"}
 Streaks  == {0, FailureLimit + 1}
