@@ -103,7 +103,14 @@ export function selectExperimentTips(ctx: TipContext): string[] {
     );
   }
 
-  // 7. Throttled optional-params hint (runs 1–2 or every 5th run)
+  // 7. Periodic anti-overfitting check (every 10th experiment)
+  if (ctx.segmentCount > 0 && ctx.segmentCount % 10 === 0 && !ctx.limitReached) {
+    tips.push(
+      `🎯 Periodic check (#${ctx.segmentCount}): remember — do not overfit to the benchmark. Favor general, principled improvements that help real workloads over benchmark-specific shortcuts.`
+    );
+  }
+
+  // 8. Throttled optional-params hint (runs 1–2 or every 5th run)
   if (
     ctx.missingParams &&
     ctx.missingParams.length > 0 &&

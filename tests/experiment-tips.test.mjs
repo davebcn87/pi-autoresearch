@@ -129,3 +129,26 @@ test("selectExperimentTips emits safe revert + learnings tip only at 5+ non-keep
   assert.match(tips[0], /git reset -q HEAD/);
   assert.match(tips[0], /git checkout -- \./);
 });
+
+test("selectExperimentTips emits periodic anti-overfitting reminder every 10th run", () => {
+  const run9 = selectExperimentTips({
+    status: "keep",
+    segmentCount: 9,
+    durationSeconds: 30,
+    consecutiveNonKeep: 0,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+  });
+  assert.deepEqual(run9, []);
+
+  const run10 = selectExperimentTips({
+    status: "keep",
+    segmentCount: 10,
+    durationSeconds: 30,
+    consecutiveNonKeep: 0,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+  });
+  assert.equal(run10.length, 1);
+  assert.match(run10[0], /do not overfit to the benchmark/);
+});
