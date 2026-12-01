@@ -5,8 +5,8 @@
  * Domain-specific behavior comes from skills (what command to run, what to optimize).
  *
  * Provides:
- * - `init_experiment` tool — configures session objective, metric, unit, and direction
- * - `run_experiment` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (or leaves working tree intact with revert guidance & full log paths on non-keep), and persists .auto/ learnings
+ * - `experiment_init` tool — configures session objective, metric, unit, and direction
+ * - `experiment_run` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (or leaves working tree intact with revert guidance & full log paths on non-keep), and persists .auto/ learnings
  * - Status widget showing experiment count + best metric + loop timing
  * - Fullscreen dashboard overlay via /autoresearch dashboard (opt-in shortcuts available)
  * - Adds autoresearch guidance via before_agent_start systemPromptOptions.sections (cache-safe)
@@ -149,7 +149,7 @@ interface ExperimentState {
   /** Definitions for secondary metrics (order preserved) */
   secondaryMetrics: MetricDef[];
   name: string | null;
-  /** Current segment index (incremented on each init_experiment) */
+  /** Current segment index (incremented on each experiment_init) */
   currentSegment: number;
   /** Maximum number of experiments before auto-stopping. null = unlimited. */
   maxExperiments: number | null;
@@ -1634,7 +1634,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   // What follows from the state rather than from any one transition: the tool
   // loadout, the iteration stopwatch and the widget.
-  // Keep init_experiment & run_experiment available while paused (phase !== "off")
+  // Keep experiment_init & experiment_run available while paused (phase !== "off")
   // so the user can interactively run a manual check or tweak config without
   // resuming the autonomous loop; only hide tools when phase === "off".
   const reconcile = (ctx: ExtensionContext, before: loop.State, event: loop.Event): void => {
@@ -1718,7 +1718,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   };
 
   const REPAIR_TURN_MESSAGE =
-    "Autoresearch mode is now active; init_experiment and run_experiment are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call init_experiment and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.";
+    "Autoresearch mode is now active; experiment_init and experiment_run are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call experiment_init and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.";
 
   // `continue` and `repair_turn` are performed here: Pi takes them as the
   // return value of the boundary handler the event came from.
@@ -1933,7 +1933,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       for (const entry of ctx.sessionManager.getBranch()) {
         if (entry.type !== "message") continue;
         const msg = entry.message;
-        if (msg.role !== "toolResult" || (msg.toolName !== "run_experiment" && msg.toolName !== "log_experiment"))
+        if (msg.role !== "toolResult" || (msg.toolName !== "experiment_run" && msg.toolName !== "log_experiment"))
           continue;
         const details = msg.details as { state?: ExperimentState } | undefined;
         if (details?.state) {
@@ -2045,7 +2045,7 @@ function buildHistoryAnnotations(
       if (!runtime.benchmark) {
         ctx.ui.setWidget("autoresearch", [runtime.state.name
           ? `🔬 autoresearch: ${runtime.state.name} — awaiting first successful baseline`
-          : "🔬 autoresearch active — initialize the experiment now with init_experiment"]);
+          : "🔬 autoresearch active — initialize the experiment now with experiment_init"]);
         return;
       }
 
@@ -2286,13 +2286,13 @@ function buildHistoryAnnotations(
     const extra =
       "## Autoresearch Mode (ACTIVE)" +
       "\nYou are in autoresearch mode. Optimize your metric(s) through an autonomous experiment loop." +
-      "\nCall init_experiment as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call run_experiment for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. NEVER STOP until interrupted." +
+      "\nCall experiment_init as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment_run for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. NEVER STOP until interrupted." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
       `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed without committing.` +
       `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
       "\nSession files under `.auto/` are auto-excluded in `.git/info/exclude` so code branches stay pure and switching Pareto frontier branches never rewinds your Pi session log." +
       `\n${BENCHMARK_GUARDRAIL}` +
-      "\nIf the user sends a message while an experiment is running, let run_experiment finish first, then address their message.";
+      "\nIf the user sends a message while an experiment is running, let experiment_run finish first, then address their message.";
 
     if (sections) {
       sections.autoresearch = extra;
@@ -2305,21 +2305,21 @@ function buildHistoryAnnotations(
   });
 
   // -----------------------------------------------------------------------
-  // init_experiment tool — one-time setup
+  // experiment_init tool — one-time setup
   // -----------------------------------------------------------------------
 
   registerGatedTool({
-    name: "init_experiment",
+    name: "experiment_init",
     executionMode: "sequential",
     label: "Init Experiment",
     description:
-      "Initialize the experiment session. Call once before the first run_experiment to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
+      "Initialize the experiment session. Call once before the first experiment_run to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
     promptSnippet:
       "Initialize experiment session (name, metric or Pareto objectives[]). Call once before first run.",
     promptGuidelines: [
-      "Call init_experiment exactly once at the start of an autoresearch session, before the first run_experiment.",
+      "Call experiment_init exactly once at the start of an autoresearch session, before the first experiment_run.",
       "Use `objectives` (2+ metrics with optional `min_delta_percent`) when optimizing co-equal tradeoffs (e.g. throughput + latency) to maintain a Pareto frontier.",
-      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call init_experiment again unless the target changes.",
+      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call experiment_init again unless the target changes.",
     ],
     annotations: {
       readOnlyHint: false,
@@ -2436,14 +2436,14 @@ function buildHistoryAnnotations(
       return {
         content: [{
           type: "text",
-          text: `✅ Experiment initialized: "${state.name}"${reinitNote}${objectivesSummary}${limitNote}${workDirNote}\nConfig written to .auto/log.jsonl. Now run the baseline with run_experiment.`,
+          text: `✅ Experiment initialized: "${state.name}"${reinitNote}${objectivesSummary}${limitNote}${workDirNote}\nConfig written to .auto/log.jsonl. Now run the baseline with experiment_run.`,
         }],
         details: { state: cloneExperimentState(state) },
       };
     },
 
     renderCall(args, theme, context) {
-      let text = theme.fg("toolTitle", theme.bold("init_experiment "));
+      let text = theme.fg("toolTitle", theme.bold("experiment_init "));
       text += theme.fg("accent", args.name ?? "");
       const comp = (context?.lastComponent as Text | undefined) ?? new Text("", 0, 0);
       comp.setText(text);
@@ -2459,7 +2459,7 @@ function buildHistoryAnnotations(
   });
 
   // -----------------------------------------------------------------------
-  // run_experiment tool (unified: run, check, decide, commit/revert, log)
+  // experiment_run tool (unified: run, check, decide, commit/revert, log)
   // -----------------------------------------------------------------------
 
   const appendPrevLearningToLog = (workDir: string, runNumber: number, learning: string): void => {
@@ -2489,7 +2489,7 @@ function buildHistoryAnnotations(
   };
 
   registerGatedTool({
-    name: "run_experiment",
+    name: "experiment_run",
     executionMode: "sequential",
     label: "Run Experiment",
     description:
@@ -2497,7 +2497,7 @@ function buildHistoryAnnotations(
     promptSnippet:
       "Run an experiment (description, optional hypothesis/command/prev_learning); logs to Pi session tree and commits clean code on keep",
     promptGuidelines: [
-      "Use run_experiment for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
+      "Use experiment_run for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
       "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
     ],
     annotations: {
@@ -2531,7 +2531,7 @@ function buildHistoryAnnotations(
         const segCount = currentResults(state.results, state.currentSegment).length;
         if (segCount >= state.maxExperiments) {
           return {
-            content: [{ type: "text", text: `🛑 Maximum experiments reached (${state.maxExperiments}). The experiment loop is done. To continue, call init_experiment to start a new segment.` }],
+            content: [{ type: "text", text: `🛑 Maximum experiments reached (${state.maxExperiments}). The experiment loop is done. To continue, call experiment_init to start a new segment.` }],
             details: {},
           };
         }
@@ -2605,7 +2605,7 @@ function buildHistoryAnnotations(
       const collector = new TimingCollector(t0);
       let runTiming: ExperimentTiming;
       let runEndedAt = t0;
-      const automaticStart = `TIMING start run_experiment ${t0}`;
+      const automaticStart = `TIMING start experiment_run ${t0}`;
       onUpdate?.({ content: [{ type: "text", text: automaticStart }], details: {} });
 
       // Tee full run output directly from byte 0 into an overwriting per-worktree temp log
@@ -2767,9 +2767,9 @@ function buildHistoryAnnotations(
       }).finally(() => {
         runEndedAt = Date.now();
         const spans = collector.finish(runEndedAt);
-        spans.push({ name: "run_experiment", startedAt: t0, endedAt: runEndedAt, source: "automatic" });
+        spans.push({ name: "experiment_run", startedAt: t0, endedAt: runEndedAt, source: "automatic" });
         runTiming = { ...summarizeTiming(spans), warnings: [...collector.warnings] };
-        onUpdate?.({ content: [{ type: "text", text: `${automaticStart}\nTIMING end run_experiment ${runEndedAt}` }], details: { timing: runTiming } });
+        onUpdate?.({ content: [{ type: "text", text: `${automaticStart}\nTIMING end experiment_run ${runEndedAt}` }], details: { timing: runTiming } });
         runtime.benchmark = null;
         updateWidget(ctx);
         if (overlayTui) overlayTui.requestRender();
@@ -2867,8 +2867,8 @@ function buildHistoryAnnotations(
         if (foundKeys.length > 0) {
           errText += `Found METRIC keys: ${foundKeys.join(", ")}.\n`;
         }
-        errText += `Not logged yet; working tree was NOT committed or reverted. Fix the benchmark output format and re-run run_experiment.\n`;
-        errText += `${automaticStart}\nTIMING end run_experiment ${runEndedAt}\n`;
+        errText += `Not logged yet; working tree was NOT committed or reverted. Fix the benchmark output format and re-run experiment_run.\n`;
+        errText += `${automaticStart}\nTIMING end experiment_run ${runEndedAt}\n`;
         errText += `⏱ ${timingSummary(runTiming)}\n`;
         errText += `\n${llmTruncation.content}`;
         if (llmTruncation.truncated && fullOutputPath) {
@@ -3191,7 +3191,7 @@ function buildHistoryAnnotations(
         text += `Overall: ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% from first baseline\n`;
       }
 
-      text += `${automaticStart}\nTIMING end run_experiment ${runEndedAt}\n`;
+      text += `${automaticStart}\nTIMING end experiment_run ${runEndedAt}\n`;
       text += `⏱ ${timingSummary(fullTiming)}\n`;
       if (collector.warnings.length) text += `Timing notes: ${collector.warnings.join("; ")}\n`;
 
@@ -3382,7 +3382,7 @@ function buildHistoryAnnotations(
     },
 
     renderCall(args, theme, context) {
-      let text = theme.fg("toolTitle", theme.bold("run_experiment "));
+      let text = theme.fg("toolTitle", theme.bold("experiment_run "));
       text += theme.fg("muted", args.description || args.command || "");
       if (args.command && args.description && args.command !== args.description) {
         text += theme.fg("dim", ` (${args.command})`);

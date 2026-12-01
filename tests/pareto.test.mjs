@@ -118,7 +118,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
     };
 
     // Init 2-objective full Pareto frontier session
-    const initRes = await tools.get("init_experiment").execute("init", {
+    const initRes = await tools.get("experiment_init").execute("init", {
       name: "GB300 Pareto",
       metric_name: "c1_tps",
       strategy: "pareto",
@@ -131,7 +131,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 1: baseline -> frontier has run-1
     await writeFile(join(cwd, "app.txt"), "baseline\n");
-    const r1 = await tools.get("run_experiment").execute("r1", {
+    const r1 = await tools.get("experiment_run").execute("r1", {
       command: "printf 'METRIC c1_tps=400\\nMETRIC ttft_ms=120\\n'",
       description: "baseline",
       hypothesis: "baseline",
@@ -141,7 +141,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 2: specialist A (faster c1_tps, slightly slower ttft_ms) -> coexists with run-1 + crossover tip!
     await writeFile(join(cwd, "app.txt"), "spec-a\n");
-    const r2 = await tools.get("run_experiment").execute("r2", {
+    const r2 = await tools.get("experiment_run").execute("r2", {
       command: "printf 'METRIC c1_tps=450\\nMETRIC ttft_ms=130\\n'",
       description: "fast decode",
       hypothesis: "cuda graph",
@@ -164,7 +164,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 3: dominated by run-1 on both -> discarded, branches untouched
     await writeFile(join(cwd, "app.txt"), "dominated\n");
-    const r3 = await tools.get("run_experiment").execute("r3", {
+    const r3 = await tools.get("experiment_run").execute("r3", {
       command: "printf 'METRIC c1_tps=380\\nMETRIC ttft_ms=140\\n'",
       description: "slower all around",
       hypothesis: "bad tweak",
@@ -177,7 +177,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 4: unified crossover beats both run-1 and run-2 -> prunes BOTH dominated branches!
     await writeFile(join(cwd, "app.txt"), "unified\n");
-    const r4 = await tools.get("run_experiment").execute("r4", {
+    const r4 = await tools.get("experiment_run").execute("r4", {
       command: "printf 'METRIC c1_tps=460\\nMETRIC ttft_ms=90\\n'",
       description: "unified fast decode + fast prefill",
       hypothesis: "combine #1 and #2",

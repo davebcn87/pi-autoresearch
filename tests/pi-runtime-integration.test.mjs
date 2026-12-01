@@ -35,7 +35,7 @@ test("Pi 1.7 resource loader loads pi-autoresearch cleanly with defaultActive: f
     const ext = extensions[0];
     assert.deepEqual(
       [...ext.tools.keys()].sort(),
-      ["init_experiment", "run_experiment"],
+      ["experiment_init", "experiment_run"],
     );
     for (const tool of ext.tools.values()) {
       assert.equal(tool.definition.defaultActive, false);
@@ -125,7 +125,7 @@ test("live edits to .auto/config.json take effect immediately and checks gate bl
     };
 
     await handlers.get("session_start")({}, ctx);
-    await tools.get("init_experiment").execute("init", {
+    await tools.get("experiment_init").execute("init", {
       name: "Live config test",
       metric_name: "latency_ms",
       metric_unit: "ms",
@@ -133,7 +133,7 @@ test("live edits to .auto/config.json take effect immediately and checks gate bl
     }, undefined, undefined, ctx);
 
     // Passing benchmark + failing checks automatically logs as checks_failed (never keep).
-    const runRes = await tools.get("run_experiment").execute("run1", {
+    const runRes = await tools.get("experiment_run").execute("run1", {
       description: "checks failed attempt",
       hypothesis: "h1",
     }, undefined, undefined, ctx);

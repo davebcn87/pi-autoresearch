@@ -15,7 +15,7 @@ The autoresearch loop keeps going on its own, so the bugs that hurt are bugs of 
 - **`index.ts`** is the shell. It reads facts where they live, hands `step` an event, and `perform`s the effects in one place. The tool loadout, the stopwatch and the widget follow from the state.
 - **`Loop.tla`** is the same machine written again in TLA+, with the same names, field for field.
 - **`LoopInPi.tla`** puts that machine inside Pi, a user and the session files. TLC tries every order of their steps and checks what the user is promised.
-- **`ExperimentLifecycle.tla`** models `run_experiment`, non-destructive git handling, durable `.auto/` logging, bounded overwriting temp logs, baseline/best monotonicity, and coaching-tip triggers (slow run, 2–4 streak `.auto/ideas.md`, 5+ streak reset + learnings), verified with TLC invariants and reachability witnesses.
+- **`ExperimentLifecycle.tla`** models `experiment_run`, non-destructive git handling, durable `.auto/` logging, bounded overwriting temp logs, baseline/best monotonicity, and coaching-tip triggers (slow run, 2–4 streak `.auto/ideas.md`, 5+ streak reset + learnings), verified with TLC invariants and reachability witnesses.
 - **`tests/loop-model.test.mjs`** makes the model mean something for the code. TLC prints every row of the model's `Step` (each state, each event, the next state, the effects), and the test runs the real `step` on each one. A step the model does not take, or takes differently, fails with the state and the event.
 
 ## What is checked

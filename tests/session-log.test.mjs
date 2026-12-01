@@ -126,7 +126,7 @@ test("Pi-native logging keeps git log 100% pure code commits and survives fronti
       ui: { notify() {}, setStatus() {}, setWidget() {} },
     };
 
-    await tools.get("init_experiment").execute("init", {
+    await tools.get("experiment_init").execute("init", {
       name: "Clean Git Pareto",
       metric_name: "c1_tps",
       strategy: "pareto",
@@ -143,14 +143,14 @@ test("Pi-native logging keeps git log 100% pure code commits and survives fronti
 
     // Run 1 (keep) and Run 2 (specialist keep)
     await writeFile(join(cwd, "app.txt"), "v1\n");
-    await tools.get("run_experiment").execute("r1", {
+    await tools.get("experiment_run").execute("r1", {
       command: "printf 'METRIC c1_tps=400\\nMETRIC ttft_ms=120\\n'",
       description: "baseline",
       hypothesis: "base",
     }, undefined, undefined, ctx);
 
     await writeFile(join(cwd, "app.txt"), "v2\n");
-    await tools.get("run_experiment").execute("r2", {
+    await tools.get("experiment_run").execute("r2", {
       command: "printf 'METRIC c1_tps=450\\nMETRIC ttft_ms=130\\n'",
       description: "specialist A",
       hypothesis: "decode opt",

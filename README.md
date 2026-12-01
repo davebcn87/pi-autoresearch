@@ -45,8 +45,8 @@ Then start the loop inside pi:
 
 | Tool | Description |
 |------|-------------|
-| `init_experiment` | Session config — single metric or 2+ Pareto `objectives` (with optional `min_delta_percent`); logs to Pi session tree and auto-excludes `.auto/` via `.git/info/exclude` |
-| `run_experiment` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), leaves working tree intact on non-keep, and emits throttled coaching tips |
+| `experiment_init` | Session config — single metric or 2+ Pareto `objectives` (with optional `min_delta_percent`); logs to Pi session tree and auto-excludes `.auto/` via `.git/info/exclude` |
+| `experiment_run` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), leaves working tree intact on non-keep, and emits throttled coaching tips |
 
 ### `/autoresearch` command
 
@@ -183,11 +183,11 @@ Then `/reload` in pi.
 
 This activates autoresearch mode and makes the experiment tools available. If `.auto/prompt.md` does not exist, it also loads the `autoresearch-create` skill. Calling `/skill:autoresearch-create` directly also activates the mode before skill expansion. An existing `.auto/prompt.md` or experiment log activates a same-directory session, including when those files are created during an already-running session. An explicit pause remains visibly paused across reloads; finalize or deleting `.auto/` stops the session. Redirected working directories still require this session to opt in.
 
-The agent infers the goal and metric and calls `init_experiment` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `run_experiment`. Crashes, failed correctness checks, and discards are logged without committing — leaving the working tree intact alongside full run/checks log paths and a safe revert command (never establishing the baseline on failure); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
+The agent infers the goal and metric and calls `experiment_init` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `experiment_run`. Crashes, failed correctness checks, and discards are logged without committing — leaving the working tree intact alongside full run/checks log paths and a safe revert command (never establishing the baseline on failure); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
 
 ### 2. The loop
 
-The agent runs autonomously: edit → `run_experiment` (which runs, checks, decides, logs into Pi's session tree, and commits pure code on keep — or updates `autoresearch/frontier/run-<N>` in Pareto mode — while leaving the working tree intact on non-keep) → repeat. Code git history stays 100% clean because `.auto/` is excluded via `.git/info/exclude`, and Pi `/tree` forks/rewinds experiment history natively. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
+The agent runs autonomously: edit → `experiment_run` (which runs, checks, decides, logs into Pi's session tree, and commits pure code on keep — or updates `autoresearch/frontier/run-<N>` in Pareto mode — while leaving the working tree intact on non-keep) → repeat. Code git history stays 100% clean because `.auto/` is excluded via `.git/info/exclude`, and Pi `/tree` forks/rewinds experiment history natively. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
 
 **Esc means pause.** Aborting an active run—including during a continuation boundary or retry backoff—leaves **autoresearch paused** visible and persisted across reloads. It never queues an automatic restart. Resume explicitly with `/autoresearch resume` (or `/autoresearch <context>`). Closing the dashboard with Esc only closes that UI; it does not abort the agent.
 
@@ -212,11 +212,11 @@ The agent reads `.auto/log.jsonl`, groups kept experiments into logical changese
 
 ### Loop timing (optional instrumentation)
 
-Every executed `run_experiment` emits an automatic timing pair, even without script changes:
+Every executed `experiment_run` emits an automatic timing pair, even without script changes:
 
 ```text
-TIMING start run_experiment 1795811000000
-TIMING end run_experiment 1795811032000
+TIMING start experiment_run 1795811000000
+TIMING end experiment_run 1795811032000
 ```
 
 To break the command down further, optionally emit **`TIMING start <name>`** and **`TIMING end <name>`** lines from `.auto/measure.sh`:
@@ -230,7 +230,7 @@ pnpm bench
 printf 'TIMING end benchmark\n'
 ```
 
-An optional third field is an absolute Unix timestamp in **milliseconds**, e.g. `TIMING start build "$(date +%s%3N)"` (emit it with `printf`/`echo`). Without it, timing uses receipt time as output streams in; flush buffered output or provide timestamps for precision. Names allow letters, digits, `_`, `.`, `:`, `/`, and `-` (up to 80 characters). Nested and repeated spans work. `run_experiment`, `checks`, and `agent/other` are reserved. Invalid/unmatched/unclosed spans are ignored with an advisory note, never treated as benchmark failures. Markers are parsed before output truncation, on both stdout and stderr. Custom spans are optional and currently collected from the benchmark command, not the separately buffered correctness-check output.
+An optional third field is an absolute Unix timestamp in **milliseconds**, e.g. `TIMING start build "$(date +%s%3N)"` (emit it with `printf`/`echo`). Without it, timing uses receipt time as output streams in; flush buffered output or provide timestamps for precision. Names allow letters, digits, `_`, `.`, `:`, `/`, and `-` (up to 80 characters). Nested and repeated spans work. `experiment_run`, `checks`, and `agent/other` are reserved. Invalid/unmatched/unclosed spans are ignored with an advisory note, never treated as benchmark failures. Markers are parsed before output truncation, on both stdout and stderr. Custom spans are optional and currently collected from the benchmark command, not the separately buffered correctness-check output.
 
 Timing is automatically attached to each logged run under `timing` in `.auto/log.jsonl`:
 
@@ -278,7 +278,7 @@ The **extension** is domain-agnostic infrastructure. The **skill** encodes domai
 ┌──────────────────────┐     ┌──────────────────────────┐
 │  Extension (global)  │     │  Skill (per-domain)       │
 │                      │     │                           │
-│  run_experiment      │◄────│  command: pnpm test       │
+│  experiment_run      │◄────│  command: pnpm test       │
 │  (auto-commit/log)   │     │  metric: seconds (lower)  │
 │  widget + dashboard  │     │  scope: vitest configs    │
 │                      │     │  ideas: pool, parallel…   │
@@ -329,7 +329,7 @@ After 3+ experiments in a session, pi-autoresearch computes a **confidence score
 
 - Uses [Median Absolute Deviation (MAD)](https://en.wikipedia.org/wiki/Median_absolute_deviation) of all metric values in the current segment as a robust noise estimator.
 - Confidence = `|best_improvement| / MAD`. A score of 2.0× means the best improvement is twice the noise floor.
-- Shown in the widget, fullscreen dashboard, and `run_experiment` output.
+- Shown in the widget, fullscreen dashboard, and `experiment_run` output.
 - Persisted to `.auto/log.jsonl` on each result for post-hoc analysis.
 - **Advisory only** — never auto-discards. The agent is guided to re-run experiments when confidence is low, but the final keep/discard decision stays with the agent.
 
@@ -359,7 +359,7 @@ pnpm typecheck
 - Checks execution time does **not** affect the primary metric.
 - If checks fail, the experiment is logged as `checks_failed` (same behavior as a crash — no commit, revert changes).
 - The `checks_failed` status is shown separately in the dashboard so you can distinguish correctness failures from benchmark crashes.
-- Checks have a separate timeout (default 300s, configurable via `checks_timeout_seconds` in `run_experiment`).
+- Checks have a separate timeout (default 300s, configurable via `checks_timeout_seconds` in `experiment_run`).
 
 ---
 
@@ -367,8 +367,8 @@ pnpm typecheck
 
 Drop executable scripts in `.auto/hooks/` to run code at iteration boundaries. Hooks are **transparent to the agent** — the agent calls tools and sees results; hooks run alongside without any agent-facing surface.
 
-- `.auto/hooks/before.sh` — fires before every iteration (at `/autoresearch` activation and at the end of every logged `run_experiment`, after `after.sh`). Use for prospective work: fetch research, prime context for the next attempt.
-- `.auto/hooks/after.sh` — fires at the end of every logged `run_experiment`. Use for retrospective work: annotate learnings, send notifications.
+- `.auto/hooks/before.sh` — fires before every iteration (at `/autoresearch` activation and at the end of every logged `experiment_run`, after `after.sh`). Use for prospective work: fetch research, prime context for the next attempt.
+- `.auto/hooks/after.sh` — fires at the end of every logged `experiment_run`. Use for retrospective work: annotate learnings, send notifications.
 
 **Contract:**
 
@@ -413,7 +413,7 @@ Drop executable scripts in `.auto/hooks/` to run code at iteration boundaries. H
 }
 ```
 
-**Agent signal.** The agent writes `description`, `hypothesis`, `prev_learning`, and `asi.*` fields in its `run_experiment` calls for its own future-self reasoning. The hook opportunistically mines whichever fields the agent naturally uses — `asi.hypothesis`, `asi.learning`, `description`, etc. There is no dedicated "hook input" field; the agent is unaware the hook exists.
+**Agent signal.** The agent writes `description`, `hypothesis`, `prev_learning`, and `asi.*` fields in its `experiment_run` calls for its own future-self reasoning. The hook opportunistically mines whichever fields the agent naturally uses — `asi.hypothesis`, `asi.learning`, `description`, etc. There is no dedicated "hook input" field; the agent is unaware the hook exists.
 
 **Examples.** Reference scripts for both stages live at [`skills/autoresearch-hooks/examples/`](skills/autoresearch-hooks/examples/) — external search, qmd document search, persistent learnings, native notifications, git tagging, anti-thrash, idea rotator, hypothesis reflection, context rotation. Copy one to your session's `.auto/hooks/` directory, adapt, `chmod +x`.
 

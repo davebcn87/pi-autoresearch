@@ -2,7 +2,7 @@
  * Single pure projection over the durable `.auto/log.jsonl` event log.
  *
  * Every consumer (TUI dashboard, HTTP/HTML dashboard, compaction summary,
- * and `run_experiment`) can derive baseline, best, secondary directions/deltas,
+ * and `experiment_run`) can derive baseline, best, secondary directions/deltas,
  * counts, and learnings from this one reducer.
  */
 

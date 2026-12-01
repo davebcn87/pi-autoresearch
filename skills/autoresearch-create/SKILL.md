@@ -9,8 +9,8 @@ Pi-native autonomous experiment loop: try ideas, keep what improves your metric(
 
 ## Tools
 
-- **`init_experiment`** — configure the session with a single metric (`name`, `metric_name`, `metric_unit`, `direction`) **or** 2+ co-equal Pareto `objectives` (`[{ name, unit?, direction, min_delta_percent? }]`). Persists config into Pi's session tree, auto-excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror. Call again only if the optimization target changes.
-- **`run_experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, tees full output from byte 0 to an overwriting temp log, parses `METRIC`/`TIMING`, logs into Pi's session tree (+ gitignored `.auto/log.jsonl` mirror), auto-commits **clean code only** on `keep` (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
+- **`experiment_init`** — configure the session with a single metric (`name`, `metric_name`, `metric_unit`, `direction`) **or** 2+ co-equal Pareto `objectives` (`[{ name, unit?, direction, min_delta_percent? }]`). Persists config into Pi's session tree, auto-excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror. Call again only if the optimization target changes.
+- **`experiment_run`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, tees full output from byte 0 to an overwriting temp log, parses `METRIC`/`TIMING`, logs into Pi's session tree (+ gitignored `.auto/log.jsonl` mirror), auto-commits **clean code only** on `keep` (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
 
 ## Pi-Native Log & Session Files
 
@@ -30,10 +30,10 @@ Local helper scripts and mirrors live in `.auto/`, which is automatically added 
 
 ## Setup
 
-1. Ask (or infer) the **Goal** and **Metric(s)** — single primary metric, OR 2–4 co-equal Pareto `objectives` (set `min_delta_percent`, e.g. `1.0`–`2.0`, on noisy metrics so jitter does not bloat the frontier) — then **call `init_experiment` immediately**, before implementation or lengthy exploration. Never replace the experiment tools with handwritten logs or shell-only loops.
+1. Ask (or infer) the **Goal** and **Metric(s)** — single primary metric, OR 2–4 co-equal Pareto `objectives` (set `min_delta_percent`, e.g. `1.0`–`2.0`, on noisy metrics so jitter does not bloat the frontier) — then **call `experiment_init` immediately**, before implementation or lengthy exploration. Never replace the experiment tools with handwritten logs or shell-only loops.
 2. Infer **Command**, **Files in scope**, and **Constraints**. Create `autoresearch/<goal>-<date>` if needed, preserving existing user work.
 3. Read enough source to define a representative benchmark. Write `.auto/prompt.md`, `.auto/measure.sh`, and any required `.auto/checks.sh`.
-4. Call `run_experiment` for every attempt. Crashes and failed checks are logged without committing (leaving the working tree intact along with `Full run log` / `Full checks log` paths); neither establishes a baseline. If a passing command omits a required `METRIC` line, fix the script output format and re-run. **The first successful run** automatically establishes the baseline (and initial frontier point in Pareto mode).
+4. Call `experiment_run` for every attempt. Crashes and failed checks are logged without committing (leaving the working tree intact along with `Full run log` / `Full checks log` paths); neither establishes a baseline. If a passing command omits a required `METRIC` line, fix the script output format and re-run. **The first successful run** automatically establishes the baseline (and initial frontier point in Pareto mode).
 5. Optimize relative to that baseline/frontier and continue the tool-managed loop immediately.
 
 ### `.auto/prompt.md`
@@ -71,13 +71,13 @@ This is the heart of the session. A fresh agent (or resumed session after compac
 Bash script (`set -euo pipefail`) that pre-checks fast, runs the benchmark, and outputs structured lines to stdout. Keep it fast (default target: `300s` / 5 minutes, configurable via `experimentTimeGoalSeconds` in `.auto/config.json`).
 
 - `METRIC name=value` — required for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.
-- **Optional timing:** emit `TIMING start build` / `TIMING end build`, `benchmark`, `load`, etc. (avoid reserved names `run_experiment`, `checks`, `agent/other`). Optional trailing Unix ms timestamp avoids stdout-buffering artifacts.
+- **Optional timing:** emit `TIMING start build` / `TIMING end build`, `benchmark`, `load`, etc. (avoid reserved names `experiment_run`, `checks`, `agent/other`). Optional trailing Unix ms timestamp avoids stdout-buffering artifacts.
 - **For fast, noisy benchmarks** (< 5s), run multiple iterations inside the script and emit the median so confidence and Pareto dominance stay sharp.
 
 ### Pareto Frontier Mode (2+ Co-Equal Objectives)
 
 When optimizing genuine multi-dimensional tradeoffs (e.g. single-stream TPS ↑ + concurrent TPS ↑ + TTFT ↓):
-- Pass `objectives: [{ name, unit, direction, min_delta_percent }, ...]` to `init_experiment`.
+- Pass `objectives: [{ name, unit, direction, min_delta_percent }, ...]` to `experiment_init`.
 - Every non-dominated `keep` creates/updates `autoresearch/frontier/run-<N>` at `HEAD`, and strictly dominated frontier branches are automatically pruned (`git branch --list 'autoresearch/frontier/*'` always equals the live frontier).
 - Because `.auto/` is git-excluded and history lives in Pi's session tree, you can safely switch to any specialist branch (`git checkout autoresearch/frontier/run-<N>`) to explore from it or run `git diff autoresearch/frontier/run-A..autoresearch/frontier/run-B` to synthesize a unified crossover commit that dominates both.
 - Use `min_delta_percent` (ε-dominance) on noisy benchmarks so ±0.5% jitter doesn't spawn spurious frontier branches.

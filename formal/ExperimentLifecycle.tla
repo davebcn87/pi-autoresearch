@@ -1,5 +1,5 @@
 ---- MODULE ExperimentLifecycle ----
-\* Formal TLA+ specification of `run_experiment`, non-destructive git handling,
+\* Formal TLA+ specification of `experiment_run`, non-destructive git handling,
 \* durable `.auto/` logging, overwriting temp log teeing, baseline/best projection,
 \* and contextual coaching tips (`extensions/pi-autoresearch/index.ts` + `projection.ts`).
 
@@ -27,7 +27,7 @@ VARIABLES
   lastSlowTip,         \* BOOLEAN: slow-run tip emitted on last run
   lastIdeasTip,        \* BOOLEAN: 2..RevertStreak-1 .auto/ideas.md tip emitted
   lastRevertTip,       \* BOOLEAN: >=RevertStreak reset+learnings tip emitted
-  destructiveRevert,   \* BOOLEAN: violation latch if run_experiment wiped codeDirty
+  destructiveRevert,   \* BOOLEAN: violation latch if experiment_run wiped codeDirty
   unloggedBaseline     \* BOOLEAN: violation latch if non-keep established baseline
 
 vars == <<

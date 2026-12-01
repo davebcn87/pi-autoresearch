@@ -51,7 +51,7 @@ test("repeated names and nested spans are paired without overwriting starts", ()
 
 test("invalid, reserved, unmatched and unclosed spans are advisory only", () => {
   const collector = new TimingCollector(1000);
-  collector.feed("TIMING start run_experiment\nTIMING wat nope\nTIMING end missing\nTIMING start old 900\nTIMING start future 9999\nTIMING end future 10000\nTIMING start unfinished\n", "stdout", 1100);
+  collector.feed("TIMING start experiment_run\nTIMING wat nope\nTIMING end missing\nTIMING start old 900\nTIMING start future 9999\nTIMING end future 10000\nTIMING start unfinished\n", "stdout", 1100);
   assert.deepEqual(collector.finish(1200), []);
   assert.ok(collector.warnings.length >= 4);
 });
@@ -66,7 +66,7 @@ test("parser memory and warnings are bounded", () => {
 
 test("full loop includes agent/other tools; named nested spans avoid wrapper double-counting", () => {
   const timing = summarizeTiming([
-    span("run_experiment", 350000, 382000, "automatic"),
+    span("experiment_run", 350000, 382000, "automatic"),
     span("build", 350000, 380000),
     span("benchmark", 380000, 382000),
     span("checks", 382000, 392000, "automatic"),
@@ -78,20 +78,20 @@ test("full loop includes agent/other tools; named nested spans avoid wrapper dou
   assert.equal(timingSummary(timing), "Loop 7m 2s · run 32s · checks 10s · longest: agent/other 6m 20s");
 });
 
-test("longest pole identifies build rather than its enclosing run_experiment wrapper", () => {
-  const timing = summarizeTiming([span("run_experiment", 0, 32000, "automatic"), span("build", 0, 30000)], 0, 35000);
+test("longest pole identifies build rather than its enclosing experiment_run wrapper", () => {
+  const timing = summarizeTiming([span("experiment_run", 0, 32000, "automatic"), span("build", 0, 30000)], 0, 35000);
   assert.deepEqual(timing.longest, { name: "build", seconds: 30 });
 });
 
 test("overlapping stages do not over-subtract from agent/other wall time", () => {
-  const timing = summarizeTiming([span("run_experiment", 0, 10000, "automatic"), span("left", 0, 7000), span("right", 3000, 10000)], 0, 12000);
+  const timing = summarizeTiming([span("experiment_run", 0, 10000, "automatic"), span("left", 0, 7000), span("right", 3000, 10000)], 0, 12000);
   assert.equal(timing.longest.name, "left");
   assert.ok(timing.longest.seconds <= timing.loopSeconds);
   assert.equal(timing.loopSeconds, 12);
 });
 
 test("old JSONL has no invented timing; new timing round-trips", () => {
-  const timing = summarizeTiming([span("run_experiment", 1000, 33000, "automatic")], 0, 40000);
+  const timing = summarizeTiming([span("experiment_run", 1000, 33000, "automatic")], 0, 40000);
   const state = reconstructJsonlState([
     { type: "config", metricName: "tps", metricUnit: "tok/s", bestDirection: "higher" },
     { run: 1, status: "keep", metric: 100 },
