@@ -19,47 +19,33 @@
 // ---------------------------------------------------------------------------
 
 /**
- * Each phase carries only what it can use, so a state that makes no sense
- * (a pause that remembers a turn, an idle loop with an experiment in flight)
- * cannot be built.
+ * Three phases, each carrying only what it can use. The loop does not keep its
+ * own idea of whether Pi is busy: the events that need to know bring it from Pi.
  */
 export type State =
   /** Autoresearch mode is off. Pi's run, if one is still being aborted, cannot turn it back on. */
   | { readonly phase: "off"; readonly filesSeen: boolean }
   /** Off for now, visibly, until the user resumes. */
-  | { readonly phase: "paused"; readonly filesSeen: boolean } & Context
-  /** On, between Pi's runs as far as the loop knows. */
-  | ({ readonly phase: "idle"; readonly filesSeen: boolean } & Context & Engagement)
-  /** On, with a Pi run in flight. */
-  | ({ readonly phase: "running"; readonly filesSeen: boolean } & Context & Engagement & Run);
+  | { readonly phase: "paused"; readonly filesSeen: boolean; readonly sinceCompaction: number }
+  /** On. */
+  | {
+      readonly phase: "on";
+      readonly filesSeen: boolean;
+      /** Experiments logged since the last compaction. A fact about the conversation, so a pause keeps it. */
+      readonly sinceCompaction: number;
+      /** Continuations the loop asked for since the user last started it. */
+      readonly resumes: number;
+      /** An experiment was logged since the run last continued or settled. A run that only chats never continues itself. */
+      readonly logged: boolean;
+      /** An experiment was logged in the turn in progress: the only turn that ends with a clean tree. */
+      readonly loggedThisTurn: boolean;
+      /** Pi auto-compacted during the run in flight: continue when it settles even if nothing was logged. */
+      readonly compacted: boolean;
+      /** Turned on while a run was already being aborted, whose settling is not a pause. */
+      readonly staleAbort: boolean;
+    };
 
-/** A fact about the conversation, so it outlives a pause. */
-interface Context {
-  /** Experiments logged since the last compaction. */
-  readonly sinceCompaction: number;
-}
-
-/** What a loop that is on keeps track of. */
-interface Engagement {
-  /** Continuations the loop asked for since the user last started it. */
-  readonly resumes: number;
-  /** Pi auto-compacted during the run in flight: continue when it settles even if nothing was logged. */
-  readonly compacted: boolean;
-  /** Turned on while a run was already being aborted, whose settling is not a pause. */
-  readonly staleAbort: boolean;
-}
-
-/** What only a run in flight has. */
-interface Run {
-  /** An experiment was logged since the run last continued. A run that only chats never continues itself. */
-  readonly logged: boolean;
-  /** An experiment was logged in the turn in progress: the only turn that ends with a clean tree. */
-  readonly loggedThisTurn: boolean;
-}
-
-type Idle = Extract<State, { phase: "idle" }>;
-type Running = Extract<State, { phase: "running" }>;
-type On = Idle | Running;
+type On = Extract<State, { phase: "on" }>;
 
 export function init(): State {
   return { phase: "off", filesSeen: false };
@@ -67,7 +53,7 @@ export function init(): State {
 
 /** The experiment tools, the prompt section and the iteration stopwatch exist exactly while this holds. */
 export function isOn(state: State): state is On {
-  return state.phase === "idle" || state.phase === "running";
+  return state.phase === "on";
 }
 
 // ---------------------------------------------------------------------------
@@ -85,13 +71,11 @@ export type Event =
   /** The reply to `reload_session`. */
   | {
       readonly type: "session_reloaded";
-      readonly busy: boolean;
       readonly aborting: boolean;
       readonly failureStreak: number;
       readonly atTurnEnd: boolean;
     }
   // Pi's run.
-  | { readonly type: "agent_start" }
   | {
       readonly type: "turn_end";
       readonly outcome: Outcome;
@@ -113,7 +97,7 @@ export type Event =
   | { readonly type: "experiment_initialized"; readonly reinit: boolean }
   | { readonly type: "experiment_logged"; readonly limitReached: boolean; readonly playbook: boolean }
   // The user.
-  | { readonly type: "create_skill_invoked"; readonly busy: boolean; readonly aborting: boolean }
+  | { readonly type: "create_skill_invoked"; readonly aborting: boolean }
   | {
       readonly type: "start_requested";
       /** The run in flight is already being aborted. */
@@ -203,40 +187,23 @@ const ABORT: Effect = { type: "abort" };
 
 type Seen = { readonly filesSeen: boolean };
 
-const QUIET: Run = { logged: false, loggedThisTurn: false };
-
 const off = (s: Seen): State => ({ phase: "off", filesSeen: s.filesSeen });
 const paused = (s: Seen, sinceCompaction: number): State => ({ phase: "paused", filesSeen: s.filesSeen, sinceCompaction });
-const idle = (s: Seen, { sinceCompaction, resumes, compacted, staleAbort }: Context & Engagement): State => ({
-  phase: "idle",
-  filesSeen: s.filesSeen,
-  sinceCompaction,
-  resumes,
-  compacted,
-  staleAbort,
-});
-const running = (
-  s: Seen,
-  { sinceCompaction, resumes, compacted, staleAbort, logged, loggedThisTurn }: Context & Engagement & Run,
-): State => ({
-  phase: "running",
-  filesSeen: s.filesSeen,
-  sinceCompaction,
-  resumes,
-  compacted,
-  staleAbort,
-  logged,
-  loggedThisTurn,
+
+/** A loop that was just turned on: nothing counted yet but what the conversation holds. */
+const turnedOn = (state: State, aborting: boolean): On => ({
+  phase: "on",
+  filesSeen: state.filesSeen,
+  sinceCompaction: state.phase === "off" ? 0 : state.sinceCompaction,
+  resumes: 0,
+  logged: false,
+  loggedThisTurn: false,
+  compacted: false,
+  staleAbort: aborting,
 });
 
-const sinceCompactionOf = (state: State): number => ("sinceCompaction" in state ? state.sinceCompaction : 0);
-const runOf = (state: On): Run => (state.phase === "running" ? state : QUIET);
-
-/** A loop the user just turned on: nothing counted yet but what the conversation holds. */
-const turnedOn = (state: State, busy: boolean, aborting: boolean): State => {
-  const fresh = { sinceCompaction: sinceCompactionOf(state), resumes: 0, compacted: false, staleAbort: aborting };
-  return busy ? running(state, { ...fresh, ...QUIET }) : idle(state, fresh);
-};
+/** Between runs: nothing of the last run is left. */
+const settledDown = (state: On): On => ({ ...state, logged: false, loggedThisTurn: false, compacted: false });
 
 const record = (mode: Mode): Effect => ({ type: "record", mode });
 const notify = (message: Notice): Effect => ({ type: "notify", message });
@@ -257,10 +224,8 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
         return filesObserved(state, event.present, event.mode, event.atTurnEnd);
       case "session_reloaded":
         return reloaded(state, event);
-      case "agent_start":
-        return isOn(state) ? stay(running(state, { ...state, ...runOf(state) })) : stay(state);
       case "turn_end":
-        return state.phase === "running" ? turnEnded(state, event) : stay(state);
+        return isOn(state) ? turnEnded(state, event) : stay(state);
       case "agent_before_settle":
         return isOn(state) ? beforeSettle(state, event) : stay(state);
       case "agent_settled":
@@ -274,7 +239,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       case "experiment_logged":
         return isOn(state) ? logged(state, event.limitReached, event.playbook) : stay(state);
       case "create_skill_invoked":
-        return createSkillInvoked(state, event.busy, event.aborting);
+        return createSkillInvoked(state, event.aborting);
       case "start_requested":
         return startRequested(state, event);
       case "pause_requested":
@@ -296,15 +261,15 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     }
   };
 
-  function abortIfRunning(state: State, busy: boolean): readonly Effect[] {
-    return busy || state.phase === "running" ? [ABORT] : NONE;
+  function abortIf(busy: boolean): readonly Effect[] {
+    return busy ? [ABORT] : NONE;
   }
 
   // --- the session -------------------------------------------------------
 
   function restored(mode: Mode, files: boolean): Transition {
     const seen = { filesSeen: files };
-    if (mode === "on") return stay(turnedOn(off(seen), false, false));
+    if (mode === "on") return stay(turnedOn(off(seen), false));
     if (mode === "paused") return stay(paused(seen, 0));
     return stay(off(seen));
   }
@@ -312,9 +277,9 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   function filesObserved(state: State, present: boolean, mode: Mode, atTurnEnd: boolean): Transition {
     if (!present) {
       if (!state.filesSeen) return stay(state);
-      // Deleting .auto is an explicit stop, from a paused session too.
-      const gone = { filesSeen: false };
-      return [off(gone), abortIfRunning(state, false)];
+      // Deleting .auto is an explicit stop, from a paused session too. A run
+      // whose turn just ended with the loop on is the loop's, and is aborted.
+      return [off({ filesSeen: false }), abortIf(isOn(state) && atTurnEnd)];
     }
     const seen: State = { ...state, filesSeen: true };
     // Files that appear bring the session back as a reload would, so the two never disagree.
@@ -329,15 +294,15 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     // decides every continuation after it.
     const repair = event.atTurnEnd && causeToStop(0, event.failureStreak) === null;
     return [
-      turnedOn(state, event.busy, event.aborting),
+      turnedOn(state, event.aborting),
       [record("on"), notify("recovered"), ...(repair ? [{ type: "repair_turn" } as const] : [])],
     ];
   }
 
   // --- Pi's run ----------------------------------------------------------
 
-  function turnEnded(state: Running, event: Extract<Event, { type: "turn_end" }>): Transition {
-    const ended: Running = { ...state, loggedThisTurn: false };
+  function turnEnded(state: On, event: Extract<Event, { type: "turn_end" }>): Transition {
+    const ended: On = { ...state, loggedThisTurn: false };
     const cleanBoundary = state.loggedThisTurn && event.outcome === "completed";
     if (!cleanBoundary) return stay(ended);
 
@@ -346,15 +311,13 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     if (!dueByCount && !dueByTokens) return stay(ended);
 
     // The iteration after a compaction must log its own experiment to continue.
-    const fresh = { ...ended, logged: false, sinceCompaction: 0, compacted: false };
+    const fresh: On = { ...ended, logged: false, sinceCompaction: 0, compacted: false };
     const cause = causeToStop(state.resumes, event.failureStreak);
     if (cause) {
-      return event.playbook
-        ? [paused(state, 0), [record("paused"), stopped(cause)]]
-        : [running(state, fresh), [stopped(cause)]];
+      return event.playbook ? [paused(state, 0), [record("paused"), stopped(cause)]] : [fresh, [stopped(cause)]];
     }
     const turn = state.resumes + 1;
-    return [running(state, { ...fresh, resumes: turn }), [{ type: "continue", turn, compact: true, compacted: true }]];
+    return [{ ...fresh, resumes: turn }, [{ type: "continue", turn, compact: true, compacted: true }]];
   }
 
   function beforeSettle(state: On, event: Extract<Event, { type: "agent_before_settle" }>): Transition {
@@ -362,18 +325,17 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     // send a new prompt and start them over.
     if (event.outcome !== "completed") return [paused(state, state.sinceCompaction), [record("paused")]];
 
-    const settling = { ...state, compacted: false };
-    if (!state.compacted && !runOf(state).logged) return stay(idle(state, settling));
+    if (!state.compacted && !state.logged) return stay(settledDown(state));
 
     const cause = causeToStop(state.resumes, event.failureStreak);
     if (cause) {
       return event.playbook
         ? [paused(state, state.sinceCompaction), [record("paused"), stopped(cause)]]
-        : [idle(state, settling), [stopped(cause)]];
+        : [settledDown(state), [stopped(cause)]];
     }
     const turn = state.resumes + 1;
     return [
-      running(state, { ...settling, resumes: turn, logged: false, loggedThisTurn: runOf(state).loggedThisTurn }),
+      { ...state, resumes: turn, logged: false, compacted: false },
       [{ type: "continue", turn, compact: false, compacted: state.compacted }],
     ];
   }
@@ -383,7 +345,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     // Esc is a pause, not a failed iteration: nothing restarts until the user says so.
     // An abort from before the loop was turned on is not that Esc.
     if (aborted && !state.staleAbort) return [paused(state, state.sinceCompaction), [record("paused")]];
-    return stay(idle(state, { ...state, compacted: false, staleAbort: false }));
+    return stay({ ...settledDown(state), staleAbort: false });
   }
 
   function compactedBy(state: State, event: Extract<Event, { type: "session_compact" }>): Transition {
@@ -392,22 +354,17 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     if (event.willRetry) return stay({ ...state, sinceCompaction: 0 });
     // A manual or idle compaction is not a boundary Pi continues from, and a
     // run launched from here could race Esc. The user resumes explicitly.
-    if (event.reason === "manual" || (state.phase === "idle" && event.idle)) {
-      return [paused(state, 0), [record("paused")]];
-    }
+    if (event.reason === "manual" || event.idle) return [paused(state, 0), [record("paused")]];
     return stay({ ...state, sinceCompaction: 0, compacted: true });
   }
 
   // --- the tools ---------------------------------------------------------
 
   function initialized(state: State, reinit: boolean): Transition {
-    const sinceCompaction = reinit ? 0 : sinceCompactionOf(state);
-    if (isOn(state)) {
-      return [running(state, { ...state, ...runOf(state), sinceCompaction, compacted: false }), [record("on")]];
-    }
+    const on = isOn(state) ? { ...state, compacted: false } : turnedOn(state, false);
     return [
-      running(state, { sinceCompaction, resumes: 0, compacted: false, staleAbort: false, ...QUIET }),
-      [record("on"), { type: "announce_iteration" }],
+      reinit ? { ...on, sinceCompaction: 0 } : on,
+      isOn(state) ? [record("on")] : [record("on"), { type: "announce_iteration" }],
     ];
   }
 
@@ -421,16 +378,16 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
         : [off(state), [record("off"), ABORT]];
     }
     return [
-      running(state, { ...state, logged: true, loggedThisTurn: true, sinceCompaction: state.sinceCompaction + 1 }),
+      { ...state, logged: true, loggedThisTurn: true, sinceCompaction: state.sinceCompaction + 1 },
       [{ type: "announce_iteration" }],
     ];
   }
 
   // --- the user ----------------------------------------------------------
 
-  function createSkillInvoked(state: State, busy: boolean, aborting: boolean): Transition {
+  function createSkillInvoked(state: State, aborting: boolean): Transition {
     if (isOn(state)) return stay(state);
-    return [turnedOn(state, busy, aborting), [record("on"), notify("create_skill_started")]];
+    return [turnedOn(state, aborting), [record("on"), notify("create_skill_started")]];
   }
 
   function startRequested(state: State, event: Extract<Event, { type: "start_requested" }>): Transition {
@@ -438,7 +395,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     if (isOn(state)) return [state, [notify("already_active")]];
     // An aborted run never drains its queue: the kickoff waits for it to settle.
     return [
-      turnedOn(state, false, event.aborting),
+      turnedOn(state, event.aborting),
       [
         record("on"),
         notify(event.playbook ? "started_with_playbook" : "started_with_create_skill"),
@@ -449,11 +406,11 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   }
 
   function pauseRequested(state: State, busy: boolean, then: readonly Effect[]): Transition {
-    return [paused(state, 0), [record("paused"), ...abortIfRunning(state, busy), ...then]];
+    return [paused(state, 0), [record("paused"), ...abortIf(busy), ...then]];
   }
 
   function stopRequested(state: State, busy: boolean, then: readonly Effect[]): Transition {
-    return [off(state), [record("off"), ...abortIfRunning(state, busy), ...then]];
+    return [off(state), [record("off"), ...abortIf(busy), ...then]];
   }
 
   function finalizeRequested(state: State, busy: boolean, hasLoggedRun: boolean, playbook: boolean): Transition {

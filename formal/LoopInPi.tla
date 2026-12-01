@@ -68,8 +68,7 @@ Aborting(r) == abort \/ (Busy /\ Has(r.fx, "abort"))
 FilesEvent(atTurnEnd) ==
     [type |-> "files_observed", present |-> Files, mode |-> RestoredMode, atTurnEnd |-> atTurnEnd]
 ReloadReply(streak, atTurnEnd) ==
-    [type |-> "session_reloaded", busy |-> TRUE, aborting |-> abort, failureStreak |-> streak,
-     atTurnEnd |-> atTurnEnd]
+    [type |-> "session_reloaded", aborting |-> abort, failureStreak |-> streak, atTurnEnd |-> atTurnEnd]
 
 ----------------------------------------------------------------------------
 Init ==
@@ -92,12 +91,12 @@ Prompt ==
     /\ UNCHANGED <<tool, turnLogged, playbook, log, halted, dirty>>
 
 \* A low-level run begins: the first, a retry, a queued message, or a continuation.
+\* The loop is not told: it has no use for it.
 AgentStart ==
     /\ \/ pi = "launch"
        \/ pi \in {"ended", "failed"} /\ ~abort
-    /\ Takes(Step(loop, [type |-> "agent_start"]), [type |-> "agent_start"])
     /\ pi' = "turn" /\ turnLogged' = FALSE
-    /\ UNCHANGED <<abort, tool, playbook, log, halted, dirty, observed>>
+    /\ UNCHANGED <<loop, fx, sent, abort, tool, record, playbook, log, halted, dirty, observed, own, stolen>>
 
 \* The agent calls init_experiment. The tool only exists while the loop is on.
 Initialized ==
@@ -225,7 +224,7 @@ Start    == \E resume \in BOOLEAN :
     Command([type |-> "start_requested", aborting |-> abort, resume |-> resume, resumable |-> Files,
              playbook |-> playbook, goal |-> "goal"],
             halted /\ resume /\ ~Files)
-CreateSkill == Command([type |-> "create_skill_invoked", busy |-> Busy, aborting |-> abort], FALSE)
+CreateSkill == Command([type |-> "create_skill_invoked", aborting |-> abort], FALSE)
 
 \* The create skill, the agent or the user writes the playbook; anyone can delete .auto.
 WritePlaybook ==
@@ -269,8 +268,8 @@ BoundedResumes == IsOn(loop) => loop.resumes <= ResumeLimit
 \* Once the user stops or pauses the loop, or presses Esc, it stays off until they start it.
 StopMeansStop == halted => ~IsOn(loop)
 
-\* What the loop believes about Pi is true: it is never "running" with no run in flight.
-RunningMeansBusy == loop.phase = "running" => Busy
+\* What is left of a run is gone once it settles: nothing of it leaks into the next.
+NothingLeftOfARun == (pi = "idle" /\ IsOn(loop)) => ~loop.logged /\ ~loop.loggedThisTurn /\ ~loop.compacted
 
 \* A reload brings the session back in the mode the user last saw.
 ModeOf(s) == CASE IsOn(s) -> "on" [] s.phase = "paused" -> "paused" [] OTHER -> "off"

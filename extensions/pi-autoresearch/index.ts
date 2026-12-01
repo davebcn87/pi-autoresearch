@@ -1346,7 +1346,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         reloadExperimentData(ctx);
         return {
           type: "session_reloaded",
-          busy: isBusy(ctx),
           aborting: isAborting(ctx),
           failureStreak: failureStreakOf(getRuntime(ctx)),
           atTurnEnd: effect.atTurnEnd,
@@ -1784,7 +1783,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     /^<skill\s+name=["']autoresearch-create["'](?:\s|>)/.test(text.trim());
 
   pi.on("input", async (event, ctx) => {
-    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx), aborting: isAborting(ctx) });
+    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
   });
 
   pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
@@ -1797,10 +1796,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     runtimeStore.clear(getSessionKey(ctx));
     ctx.ui.setStatus?.("autoresearch", undefined);
     stopDashboardServer();
-  });
-
-  pi.on("agent_start", async (_event, ctx) => {
-    await dispatch(ctx, { type: "agent_start" });
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
@@ -1883,7 +1878,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     // Also handle callers that already expanded the skill before delivery.
     const prompt = event.prompt ?? "";
     if (isCreateSkillRequest(prompt) || isExpandedCreateSkill(prompt)) {
-      await dispatch(ctx, { type: "create_skill_invoked", busy: isBusy(ctx), aborting: isAborting(ctx) });
+      await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
     }
     await dispatch(ctx, filesObserved(ctx, false));
     const runtime = getRuntime(ctx);

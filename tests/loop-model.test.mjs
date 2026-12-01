@@ -20,7 +20,7 @@ const table = readTable();
 const step = stepWithin({ resumes: table.constants.ResumeLimit, failureStreak: table.constants.FailureLimit });
 
 const EVENT_TYPES = [
-  "session_restored", "files_observed", "session_reloaded", "agent_start", "turn_end", "agent_before_settle",
+  "session_restored", "files_observed", "session_reloaded", "turn_end", "agent_before_settle",
   "agent_settled", "session_compact", "session_compact_failed", "experiment_initialized", "experiment_logged",
   "create_skill_invoked", "start_requested", "pause_requested", "off_requested", "clear_requested",
   "finalize_requested",
@@ -59,7 +59,7 @@ test("step takes every row of the model's table, and lands where the model says"
 test("the table covers every kind of event and starts where the code starts", () => {
   assert.deepEqual([...new Set(table.events.map((event) => event.type))].sort(), [...EVENT_TYPES].sort());
   assert.ok(table.states.some((state) => JSON.stringify(state) === JSON.stringify(init())));
-  for (const phase of ["off", "paused", "idle", "running"]) {
+  for (const phase of ["off", "paused", "on"]) {
     assert.ok(table.states.some((state) => state.phase === phase), `no ${phase} state in the table`);
   }
 });
