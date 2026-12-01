@@ -1470,20 +1470,25 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   const failureStreakOf = (runtime: AutoresearchRuntime): number =>
     countConsecutiveDiscardOrCrashResults(runtime.state);
 
+  const hasDiskSessionLog = (ctx: ExtensionContext): boolean =>
+    fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)));
+
   const hasSessionLog = (ctx: ExtensionContext): boolean => {
+    if (hasDiskSessionLog(ctx)) return true;
     const branchEntries = ctx.sessionManager.getBranch() as unknown as Array<{
       type?: string;
       customType?: string;
       data?: unknown;
     }>;
-    if (reconstructFromSessionBranch(branchEntries) !== null) return true;
-    return fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)));
+    return reconstructFromSessionBranch(branchEntries) !== null;
   };
 
   // Session files can appear after startup (the create skill writes them) and
-  // can be deleted to stop. Looked for before a run starts and when a turn completes.
+  // can be deleted to stop. MUST check disk files only — Pi's append-only session
+  // branch retains old custom entries forever, so checking it here would make
+  // deleting .auto/ unable to stop or clear a paused session!
   const filesObserved = (ctx: ExtensionContext, atTurnEnd: boolean): loop.Event => {
-    const present = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
+    const present = hasDiskSessionLog(ctx) || hasAutoresearchRules(ctx);
     return { type: "files_observed", present, mode: present ? restoredMode(ctx, present) : "off", atTurnEnd };
   };
 
@@ -2154,9 +2159,14 @@ function buildHistoryAnnotations(
   const isActivatingSkillReadPath = (rawPath: string): boolean =>
     /\/autoresearch-(?:create|hooks)\/SKILL\.md$/.test(rawPath.replace(/\\/g, "/"));
 
+  const isFinalizeSkillRequest = (text: string): boolean =>
+    /^\/(?:skill:)?autoresearch[-:]finalize(?:\s|$)/.test(text.trim());
+
   pi.on("input", async (event, ctx) => {
     if (isActivatingSkillRequest(event.text)) {
       await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
+    } else if (isFinalizeSkillRequest(event.text) && getRuntime(ctx).loop.phase !== "off") {
+      await dispatch(ctx, { type: "off_requested", busy: isBusy(ctx), playbook: false });
     }
   });
 

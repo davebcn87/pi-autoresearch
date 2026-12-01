@@ -170,6 +170,15 @@ test("Pi-native logging keeps git log 100% pure code commits and survives fronti
     const restored = reconstructFromSessionBranch(branchEntries);
     assert.equal(restored?.results.length, 2);
     assert.equal(restored?.results[1].description, "specialist A");
+
+    // Observe .auto/ present during a normal turn, then delete .auto/ on disk:
+    // deleting .auto/ MUST stop the session even though Pi's session branch
+    // still contains historical autoresearch-config/run entries!
+    await handlers.get("before_agent_start")({ prompt: "go", systemPrompt: "base", systemPromptOptions: { sections: {} } }, ctx);
+    await rm(join(cwd, ".auto"), { recursive: true, force: true });
+    const sections = {};
+    await handlers.get("before_agent_start")({ prompt: "hello", systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+    assert.equal("autoresearch" in sections, false, "deleting .auto/ must stop autoresearch mode");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
