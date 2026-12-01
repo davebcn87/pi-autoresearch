@@ -1805,15 +1805,14 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             safeWidth - 3 - 1 - visibleWidth(title) - 1 - (hint ? visibleWidth(hint) + 1 : 0)
           );
 
-          // Compact summary: header + Runs/timing + Progress + optional major secondary line (3–4 lines total)
-          const summaryLines = renderDashboardLines(
+          // Compact summary + last 3 runs (cached by width); full history lives in /autoresearch dashboard
+          const dashboardLines = renderDashboardLines(
             state,
             safeWidth,
             theme,
-            0,
+            3,
             dashboardHintVariants()
           );
-          // Drop the Baseline line and full table from the persistent widget; keep Runs + Progress (+ major secondaries)
           const compact: string[] = [
             truncateToWidth(
               theme.fg("borderMuted", "───") +
@@ -1824,11 +1823,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
               "…",
               true
             ),
+            ...dashboardLines,
           ];
-          for (const line of summaryLines) {
-            if (line.includes("#") && line.includes("commit") && line.includes("status")) break;
-            compact.push(line);
-          }
 
           cachedWidth = safeWidth;
           cachedLines = compact;
