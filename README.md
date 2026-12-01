@@ -46,7 +46,7 @@ Then start the loop inside pi:
 | Tool | Description |
 |------|-------------|
 | `init_experiment` | One-time session config — name, metric, unit, direction |
-| `run_experiment` | Runs benchmark + checks, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed, auto-commits/reverts code, persists `.auto/` in git, and updates dashboards |
+| `run_experiment` | Runs benchmark + checks, tees full output to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed, auto-commits on keep (leaves tree intact with revert guidance on non-keep), persists `.auto/` in git, and updates dashboards |
 
 ### `/autoresearch` command
 
@@ -183,11 +183,11 @@ Then `/reload` in pi.
 
 This activates autoresearch mode and makes the experiment tools available. If `.auto/prompt.md` does not exist, it also loads the `autoresearch-create` skill. Calling `/skill:autoresearch-create` directly also activates the mode before skill expansion. An existing `.auto/prompt.md` or experiment log activates a same-directory session, including when those files are created during an already-running session. An explicit pause remains visibly paused across reloads; finalize or deleting `.auto/` stops the session. Redirected working directories still require this session to opt in.
 
-The agent infers the goal and metric and calls `init_experiment` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `run_experiment`. Crashes and failed correctness checks are logged and auto-reverted (never establishing the baseline); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
+The agent infers the goal and metric and calls `init_experiment` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `run_experiment`. Crashes, failed correctness checks, and discards are logged without committing — leaving the working tree intact alongside full run/checks log paths and a safe revert command (never establishing the baseline on failure); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
 
 ### 2. The loop
 
-The agent runs autonomously: edit → `run_experiment` (which runs, checks, decides, commits/reverts code, and commits `.auto/` learnings) → repeat. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
+The agent runs autonomously: edit → `run_experiment` (which runs, checks, decides, commits code on keep or leaves the tree intact with guidance on non-keep, and commits `.auto/` learnings) → repeat. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
 
 **Esc means pause.** Aborting an active run—including during a continuation boundary or retry backoff—leaves **autoresearch paused** visible and persisted across reloads. It never queues an automatic restart. Resume explicitly with `/autoresearch resume` (or `/autoresearch <context>`). Closing the dashboard with Esc only closes that UI; it does not abort the agent.
 

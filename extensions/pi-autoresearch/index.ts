@@ -6,7 +6,7 @@
  *
  * Provides:
  * - `init_experiment` tool — configures session objective, metric, unit, and direction
- * - `run_experiment` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, commits/reverts code, and persists .auto/ learnings
+ * - `run_experiment` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (or leaves working tree intact with revert guidance & full log paths on non-keep), and persists .auto/ learnings
  * - Status widget showing experiment count + best metric + loop timing
  * - Fullscreen dashboard overlay via /autoresearch dashboard (opt-in shortcuts available)
  * - Adds autoresearch guidance via before_agent_start systemPromptOptions.sections (cache-safe)
@@ -452,6 +452,10 @@ function isBetter(
 const SLOW_RUN_THRESHOLD_SECS = 300; // 5-minute default experiment time goal
 const CONSECUTIVE_FAIL_TIP_THRESHOLD = 5;
 
+function buildSafeRevertCommand(): string {
+  return `git reset -q HEAD -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
+}
+
 export function buildExperimentTips(opts: {
   durationSeconds: number;
   timeGoalSeconds?: number;
@@ -492,7 +496,7 @@ export function buildExperimentTips(opts: {
   }
 
   if (opts.consecutiveNonKeep >= CONSECUTIVE_FAIL_TIP_THRESHOLD) {
-    const revertCmd = `git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
+    const revertCmd = buildSafeRevertCommand();
     tips.push(
       `🧭 ${opts.consecutiveNonKeep} consecutive non-keep runs: capture what you learned first (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`run_experiment\`), then consider resetting to last known good (${opts.lastGoodSha}) with:\n   ${revertCmd}`
     );
@@ -2021,7 +2025,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     if (hasChecks) {
       extra +=
         "\n\n## Backpressure Checks (ACTIVE)" +
-        `\n${checksPath} runs automatically after every passing benchmark in run_experiment (its duration does not affect the primary metric; failures are auto-reverted as checks_failed).`;
+        `\n${checksPath} runs automatically after every passing benchmark in run_experiment (its duration does not affect the primary metric; failures are logged as checks_failed without committing, leaving the working tree intact).`;
     }
 
     if (hasIdeas) {
@@ -2190,7 +2194,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     executionMode: "sequential",
     label: "Run Experiment",
     description:
-      `Run an experiment, execute .auto/checks.sh when present, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed, auto-commit or revert code, and persist .auto/ learnings in git. Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB. If benchmark exits 0 without emitting "METRIC <primary>=<number>", reports the format error without logging or modifying git.`,
+      `Run an experiment, execute .auto/checks.sh when present, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed, auto-commit code on keep (or leave the working tree intact with revert guidance and full log paths on discard/crash/checks_failed), and persist .auto/ learnings in git. Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB inline, with full output teed to a temp log file. If benchmark exits 0 without emitting "METRIC <primary>=<number>", reports the format error without logging or modifying git.`,
     promptSnippet:
       "Run an experiment (description, optional hypothesis/command/prev_learning); auto-decides keep/discard/crash and handles git + logging",
     promptGuidelines: [
@@ -2303,13 +2307,15 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const automaticStart = `TIMING start run_experiment ${t0}`;
       onUpdate?.({ content: [{ type: "text", text: automaticStart }], details: {} });
 
+      // Tee full run output directly from byte 0 into an overwriting per-worktree temp log
+      const workDirTag = createHash("sha256").update(workDir).digest("hex").slice(0, 8);
+      const fullOutputPath = path.join(tmpdir(), `pi-autoresearch-${workDirTag}-last-run.log`);
+
       // Spawn the process directly (like the bash tool) for streaming output
-      const getTempFile = createTempFileAllocator();
-      const { exitCode, killed: timedOut, output, tempFilePath: streamTempFile, actualTotalBytes } = await new Promise<{
+      const { exitCode, killed: timedOut, output, actualTotalBytes } = await new Promise<{
         exitCode: number | null;
         killed: boolean;
         output: string;
-        tempFilePath: string | undefined;
         actualTotalBytes: number;
       }>((resolve, reject) => {
         let processTimedOut = false;
@@ -2325,9 +2331,15 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         let chunksBytes = 0;
         const maxChunksBytes = DEFAULT_MAX_BYTES * 2;
 
-        // Temp file for full output when it overflows
-        let tempFilePath: string | undefined;
+        // Always stream untruncated output to the deterministic overwriting temp file
+        const tempFilePath = fullOutputPath;
         let tempFileStream: ReturnType<typeof createWriteStream> | undefined;
+        try {
+          tempFileStream = createWriteStream(tempFilePath);
+          tempFileStream.on("error", () => { tempFileStream = undefined; });
+        } catch {
+          tempFileStream = undefined;
+        }
         let totalBytes = 0;
 
         // Cache for Buffer.concat — only rebuild when chunks change
@@ -2363,15 +2375,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
         const handleData = (data: Buffer) => {
           totalBytes += data.length;
-
-          // Start writing to temp file once we exceed the threshold
-          if (totalBytes > DEFAULT_MAX_BYTES && !tempFilePath) {
-            tempFilePath = getTempFile();
-            tempFileStream = createWriteStream(tempFilePath);
-            for (const chunk of chunks) {
-              tempFileStream.write(chunk);
-            }
-          }
 
           if (tempFileStream) {
             tempFileStream.write(data);
@@ -2457,7 +2460,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             exitCode: code,
             killed: processTimedOut,
             output: fullBuffer.toString("utf-8"),
-            tempFilePath,
             actualTotalBytes: totalBytes,
           });
         });
@@ -2507,15 +2509,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       const passed = benchmarkPassed && (checksPass === null || checksPass);
 
-      // Tee full run output (and checks output if run) to deterministic overwriting temp files
-      // keyed by workDir so concurrent worktrees don't collide and old logs don't accumulate.
-      const workDirTag = createHash("sha256").update(workDir).digest("hex").slice(0, 8);
-      const fullOutputPath = path.join(tmpdir(), `pi-autoresearch-${workDirTag}-last-run.log`);
-      try {
-        fs.writeFileSync(fullOutputPath, output);
-      } catch {
-        // best-effort temp log
-      }
+      // Tee checks output (when run) to a deterministic overwriting temp file
       let checksLogPath: string | undefined;
       if (checksPass !== null) {
         checksLogPath = path.join(tmpdir(), `pi-autoresearch-${workDirTag}-last-checks.log`);
@@ -2690,8 +2684,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       const segmentCount = currentResults(state.results, state.currentSegment).length;
 
-      // Git: commit code on keep (excluding .auto/), revert code on non-keep,
-      // and ALWAYS commit .auto/ learnings/history on every run.
+      // Git: commit code on keep (excluding .auto/), leave code intact on non-keep
+      // with explicit revert guidance, and ALWAYS commit .auto/ learnings/history on every run.
       const gitExcludes = [
         `:(exclude,glob)**/${AUTO_DIR}`,
         `:(exclude,glob)**/${AUTO_DIR}/**`,
@@ -2764,7 +2758,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             : status === "checks_failed"
               ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
               : "primary metric did not improve over best";
-        const revertCmd = `git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
+        const revertCmd = buildSafeRevertCommand();
         gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
         if (status === "crash" || status === "checks_failed") {
           gitSummary += `\n💡 Next: inspect the log, fix the issue, and re-run .auto/checks.sh / run_experiment — or revert to last good (${lastGoodSha}) with:\n   ${revertCmd}`;

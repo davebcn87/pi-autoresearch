@@ -100,7 +100,7 @@ One JSON line. Parse with `jq`. Realistic example:
 
 ### Preservation
 
-`.auto/**` survives the auto-revert — the entire `.auto/` folder is preserved. (Legacy `autoresearch.*` paths are still preserved too, for in-flight sessions.)
+`.auto/**` is excluded from suggested code reverts and committed on every run — the entire `.auto/` folder is preserved. (Legacy `autoresearch.*` paths are still preserved too, for in-flight sessions.)
 
 ---
 

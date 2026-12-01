@@ -10,7 +10,7 @@ Autonomous experiment loop: try ideas, keep what works, discard what doesn't, ne
 ## Tools
 
 - **`init_experiment`** — configure session (name, metric, unit, direction). Call again to re-initialize with a new baseline when the optimization target changes.
-- **`run_experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, parses `METRIC`/`TIMING`, auto-decides `keep`/`discard`/`crash`/`checks_failed`, commits or reverts code, and commits `.auto/` learnings in one call. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
+- **`run_experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, parses `METRIC`/`TIMING`, tees full output to temp log files, auto-decides `keep`/`discard`/`crash`/`checks_failed`, auto-commits code on `keep` (or leaves the working tree intact with revert guidance & full log paths on non-keep), and commits `.auto/` learnings in one call. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
 
 ## Session files
 
@@ -33,7 +33,7 @@ All session files live in a single `.auto/` subfolder at the working directory r
 1. Ask (or infer) the **Goal** and primary **Metric** (+ unit/direction), then **call `init_experiment` immediately**. This must precede implementation, optimization, lengthy source exploration, or any benchmark attempt. Do not wait until the system works or a baseline exists. Never replace the experiment tools with handwritten logs or shell-only experiment loops; if the tools are missing, report the activation problem rather than silently proceeding.
 2. Infer **Command**, **Files in scope**, and **Constraints**. Create `autoresearch/<goal>-<date>` if needed, preserving existing user work.
 3. Read enough source to define a representative benchmark. Write `.auto/prompt.md`, `.auto/measure.sh`, and required `.auto/checks.sh`; checkpoint the initial state before potentially reverting failed runs. For a from-scratch implementation, keep every build/validation attempt visible in the tool-managed loop while bringing it up.
-4. Call `run_experiment` for every attempt. Crashes and check failures are logged and auto-reverted; neither establishes a baseline. If a passing command omits `METRIC <primary>=<number>`, fix the script output format and re-run. **The first successful run** automatically establishes the baseline.
+4. Call `run_experiment` for every attempt. Crashes and check failures are logged without committing (leaving the working tree intact along with the full run/checks log paths and a safe revert command); neither establishes a baseline. If a passing command omits `METRIC <primary>=<number>`, fix the script output format and re-run. **The first successful run** automatically establishes the baseline.
 5. Optimize relative to that baseline and continue the tool-managed loop immediately.
 
 ### `.auto/prompt.md`
@@ -97,7 +97,7 @@ The script runs the same code every iteration — but you can **update it during
 
 Pass `hypothesis` (before running) and `prev_learning` (takeaway from the previous run's output) or `asi` on `run_experiment` to preserve what you learned across reverts and compactions.
 
-**Annotate failures and crashes heavily.** Discarded and crashed runs are reverted — the code changes are gone. The only record that survives is the description and ASI in `.auto/log.jsonl`. If you don't capture what you tried and why it failed, future iterations will waste time re-discovering the same dead ends.
+**Annotate failures and crashes heavily.** Discarded and crashed runs are not committed — once you revert or move on, the only record that survives is the description and ASI in `.auto/log.jsonl` (and any bullets you add to `.auto/ideas.md`). If you don't capture what you tried and why it failed, future iterations will waste time re-discovering the same dead ends.
 
 ### `.auto/config.json` (optional)
 
@@ -106,6 +106,7 @@ JSON config file that lives in `.auto/` under the pi session's working directory
 - **`maxIterations`** (number) — maximum experiments before auto-stopping.
 - **`compactEvery`** (number) — optional periodic deterministic compaction cadence (every N logged experiments, emit a lossless persisted-state compaction boundary with `firstKeptEntryId: null`).
 - **`compactAtPercent`** (number | `false`) — context-window % ceiling for deterministic compaction between experiments (default `70`). Set `0` or `false` to disable (or set `compactAtTokens` for an absolute token cap).
+- **`experimentTimeGoalSeconds`** (number) — target maximum wall time per experiment in seconds (default `300` / 5 minutes). Runs exceeding this trigger a coaching tip suggesting `.auto/measure.sh` optimization or `TIMING` markers.
 - **`workingDir`** (string) — override the directory for all autoresearch operations: file I/O (`.auto/log.jsonl`, `.auto/prompt.md`, `.auto/measure.sh`, `.auto/checks.sh`, `.auto/ideas.md`), command execution, and git operations. Supports absolute paths or relative paths (resolved against `ctx.cwd`). The config file itself always stays under `ctx.cwd`. Fails if the directory doesn't exist.
 
 ```json
@@ -128,7 +129,7 @@ When this file exists:
 
 When this file does **not** exist, everything behaves exactly as before — no changes to the loop.
 
-**Keep output minimal.** Only the last 80 lines of checks output are fed back to the agent on failure. Suppress verbose progress/success output and let only errors through. This keeps context lean and helps the agent pinpoint what broke.
+**Keep output minimal.** Full checks output is teed to a temp log file (`Full checks log: <path>`) with a short tail inlined on failure. Suppress verbose progress/success output so errors land right in the inline tail.
 
 ```bash
 #!/bin/bash
