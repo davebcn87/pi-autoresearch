@@ -34,7 +34,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 
 import {
@@ -103,6 +103,7 @@ interface ExperimentResult {
 interface MetricDef {
   name: string;
   unit: string;
+  direction?: "lower" | "higher";
 }
 
 interface ExperimentState {
@@ -444,6 +445,24 @@ function isBetter(
   direction: "lower" | "higher"
 ): boolean {
   return direction === "lower" ? current < best : current > best;
+}
+
+const HIGHER_IS_BETTER_RE =
+  /(^|[_\-.])(tps|tok_?s|throughput|ops|qps|rps|fps|bw|bandwidth|gbps|gbs|tbs|hit_?rate|accept(ance)?|acc(uracy)?|score|f1|pass_?rate|speedup|util(ization)?)($|[_\-.])|tok\/s/i;
+const LOWER_IS_BETTER_RE =
+  /(^|[_\-.])(us|ms|sec|s|latency|lat|ttft|itl|tpot|time|duration|kb|mb|gb|mib|gib|bytes|mem|vram|hbm|rss|spill(s)?|stall(s)?|loss|err(or)?|ppl|perplexity|brier|kl)($|[_\-.])|µs/i;
+
+export function resolveSecondaryDirection(
+  sm: Pick<MetricDef, "name" | "unit" | "direction">,
+  fallback: "lower" | "higher"
+): "lower" | "higher" {
+  if (sm.direction === "lower" || sm.direction === "higher") {
+    return sm.direction;
+  }
+  const haystack = `${sm.name} ${sm.unit}`.trim();
+  if (HIGHER_IS_BETTER_RE.test(haystack)) return "higher";
+  if (LOWER_IS_BETTER_RE.test(haystack)) return "lower";
+  return fallback;
 }
 
 /** Compute the median of a numeric array (returns 0 for empty arrays) */
@@ -964,7 +983,8 @@ function renderDashboardLines(
           if (bv !== undefined && bv !== 0 && val !== bv) {
             const p = ((val - bv) / bv) * 100;
             const s = p > 0 ? "+" : "";
-            const c = val <= bv ? "success" : "error";
+            const dir = resolveSecondaryDirection(sm, st.bestDirection);
+            const c = isBetter(val, bv, dir) ? "success" : "error";
             part += th.fg(c, ` ${s}${p.toFixed(1)}%`);
           }
           secParts.push(part);
@@ -1146,7 +1166,8 @@ function renderDashboardLines(
           if (isBaseline) {
             secColor = "text";
           } else if (bv !== undefined && bv !== 0) {
-            secColor = val <= bv ? "success" : "error";
+            const dir = resolveSecondaryDirection(sm, st.bestDirection);
+            secColor = val === bv ? "muted" : isBetter(val, bv, dir) ? "success" : "error";
           }
         }
         rowLine += th.fg(secColor, secStr.padEnd(colW));
@@ -2397,12 +2418,23 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       const passed = benchmarkPassed && (checksPass === null || checksPass);
 
-      // Reuse streaming temp file if it exists, otherwise create one for large output
-      let fullOutputPath: string | undefined = streamTempFile;
-      const totalLines = output.split("\n").length;
-      if (!fullOutputPath && (actualTotalBytes > EXPERIMENT_MAX_BYTES || totalLines > EXPERIMENT_MAX_LINES)) {
-        fullOutputPath = getTempFile();
+      // Tee full run output (and checks output if run) to deterministic overwriting temp files
+      // keyed by workDir so concurrent worktrees don't collide and old logs don't accumulate.
+      const workDirTag = createHash("sha256").update(workDir).digest("hex").slice(0, 8);
+      const fullOutputPath = path.join(tmpdir(), `pi-autoresearch-${workDirTag}-last-run.log`);
+      try {
         fs.writeFileSync(fullOutputPath, output);
+      } catch {
+        // best-effort temp log
+      }
+      let checksLogPath: string | undefined;
+      if (checksPass !== null) {
+        checksLogPath = path.join(tmpdir(), `pi-autoresearch-${workDirTag}-last-checks.log`);
+        try {
+          fs.writeFileSync(checksLogPath, checksOutput);
+        } catch {
+          // best-effort temp log
+        }
       }
 
       // Wider truncation for TUI display (details.tailOutput)
@@ -2636,16 +2668,19 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       if (status !== "keep") {
-        try {
-          const revertScript = `
-            git reset -q HEAD -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' ':(exclude,glob)**/autoresearch.*' ':(exclude,glob)**/autoresearch.*/**' 2>/dev/null || true
-            git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' ':(exclude,glob)**/autoresearch.*' ':(exclude,glob)**/autoresearch.*/**'
-            git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**' -e 'autoresearch.*' -e '**/autoresearch.*/**' 2>/dev/null
-          `;
-          await pi.exec("bash", ["-c", revertScript], { cwd: workDir, timeout: 10000 });
-          gitSummary += `\n📝 Git: reverted code changes (${status}) — .auto/ preserved`;
-        } catch (e) {
-          gitSummary += `\n⚠️ Git revert failed: ${e instanceof Error ? e.message : String(e)}`;
+        const lastGoodSha = experiment.commit || "HEAD";
+        const reason =
+          status === "crash"
+            ? (timedOut ? "benchmark timed out" : `benchmark failed with exit code ${exitCode}`)
+            : status === "checks_failed"
+              ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
+              : "primary metric did not improve over best";
+        const revertCmd = `git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
+        gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
+        if (status === "crash" || status === "checks_failed") {
+          gitSummary += `\n💡 Next: inspect the log, fix the issue, and re-run .auto/checks.sh / run_experiment — or revert to last good (${lastGoodSha}) with:\n   ${revertCmd}`;
+        } else {
+          gitSummary += `\n💡 Next: iterate on the current tree or revert to last good (${lastGoodSha}) with:\n   ${revertCmd}`;
         }
       }
 
@@ -2762,6 +2797,19 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       text += `(${segmentCount} experiments${state.maxExperiments !== null ? ` / ${state.maxExperiments} max` : ""})${gitSummary}`;
+      text += `\n📄 Full run log: ${fullOutputPath}`;
+      if (checksLogPath) {
+        text += `\n📄 Full checks log: ${checksLogPath}`;
+      }
+      if (status === "crash" && llmTruncation.content.trim()) {
+        text += `\n\n--- Crash output tail ---\n${llmTruncation.content.trim()}`;
+      } else if (status === "checks_failed" && checksOutput.trim()) {
+        const checksTail = truncateTail(checksOutput, {
+          maxLines: EXPERIMENT_MAX_LINES,
+          maxBytes: EXPERIMENT_MAX_BYTES,
+        });
+        text += `\n\n--- Checks output tail ---\n${checksTail.content.trim()}`;
+      }
 
       // Subtle progressive-disclosure hint when optional learning fields weren't used
       const missingHints: string[] = [];

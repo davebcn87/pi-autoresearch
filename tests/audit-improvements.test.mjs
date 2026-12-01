@@ -145,17 +145,20 @@ test("incompatible output on passing benchmark reports error without logging or 
     const logAfterBad = (await readFile(join(cwd, ".auto/log.jsonl"), "utf8")).trim().split("\n");
     assert.equal(logAfterBad.length, 1, "only config header should exist in log.jsonl");
 
-    // Crash (exit 1) -> DOES log as crash, reverts app.txt, and commits .auto/.
+    // Crash (exit 1) -> DOES log as crash, leaves app.txt intact (no destructive revert),
+    // commits .auto/, and prints full run log path + revert guidance.
     const crash = await h.tools.get("run_experiment").execute("crash1", {
-      command: "exit 1",
+      command: "echo 'boom trace' >&2; exit 1",
       description: "compile failure",
       hypothesis: "try new kernel",
     }, undefined, undefined, h.ctx);
     assert.equal(crash.details.logged, true);
     assert.equal(crash.details.experiment.status, "crash");
     assert.equal(crash.details.experiment.metric, 0);
-    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v0\n");
-    assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "edited-unlogged\n");
+    assert.match(crash.content[0].text, /NOT committed \(crash:/);
+    assert.match(crash.content[0].text, /Full run log:/);
+    assert.match(crash.content[0].text, /boom trace/);
     const logAfterCrash = (await readFile(join(cwd, ".auto/log.jsonl"), "utf8")).trim().split("\n");
     assert.equal(logAfterCrash.length, 2, "config + crash entry should be logged");
   } finally {
@@ -267,7 +270,8 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     assert.match(headMsgAfterKeep, /^chore\(autoresearch\): #1 keep/);
     assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
 
-    // 2. Discard: revert code (including staged & untracked code), commit .auto/ learnings!
+    // 2. Discard: leave code intact (no destructive revert), commit ONLY .auto/ learnings,
+    // and print reason + revert command + full run log path!
     await writeFile(join(cwd, "app.txt"), "bad-code\n");
     await writeFile(join(cwd, "scratch.tmp"), "untracked\n");
     await runRealExec("git", ["add", "app.txt"], { cwd });
@@ -279,12 +283,14 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
       hypothesis: "bad idea",
     }, undefined, undefined, h.ctx);
     assert.equal(discRes.details.experiment.status, "discard");
-    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v1\n");
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "bad-code\n");
+    assert.match(discRes.content[0].text, /NOT committed \(discard:/);
+    assert.match(discRes.content[0].text, /git checkout -- \./);
+    assert.match(discRes.content[0].text, /Full run log:/);
     const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
     assert.match(headMsgAfterDiscard, /^chore\(autoresearch\): #2 discard/);
     const discardFiles = (await runRealExec("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], { cwd })).stdout.trim().split("\n").sort();
     assert.deepEqual(discardFiles, [".auto/ideas.md", ".auto/log.jsonl"]);
-    assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
