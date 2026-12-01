@@ -1121,18 +1121,34 @@ for (const [label, command] of [
   }
 }
 
-test("reading autoresearch-create/SKILL.md via tool_call activates gated tools even after pause/off", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-read-"));
+test("invoking or reading any active autoresearch skill (create/hooks, not finalize) activates gated tools", async () => {
+  for (const skill of ["autoresearch-create", "autoresearch-hooks"]) {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-read-"));
+    try {
+      const harness = createHarness({ cwd });
+      await harness.handlers.get("session_start")({}, harness.ctx);
+      assert.deepEqual(harness.activeTools(), []);
+
+      await harness.handlers.get("tool_call")(
+        { toolName: "read", input: { path: `/any/skills/${skill}/SKILL.md` } },
+        harness.ctx,
+      );
+      assert.deepEqual(harness.activeTools().sort(), ["init_experiment", "run_experiment"]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  // finalize skill must NOT activate the experiment tools
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-skill-fin-"));
   try {
     const harness = createHarness({ cwd });
     await harness.handlers.get("session_start")({}, harness.ctx);
-    assert.deepEqual(harness.activeTools(), []);
-
     await harness.handlers.get("tool_call")(
-      { toolName: "read", input: { path: "/any/skills/autoresearch-create/SKILL.md" } },
+      { toolName: "read", input: { path: "/any/skills/autoresearch-finalize/SKILL.md" } },
       harness.ctx,
     );
-    assert.deepEqual(harness.activeTools().sort(), ["init_experiment", "run_experiment"]);
+    assert.deepEqual(harness.activeTools(), []);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

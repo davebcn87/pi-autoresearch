@@ -1954,25 +1954,28 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     });
   };
 
-  // Skill commands expand after `input`. Enter mode before expansion so the
-  // first model request can actually call the tools named by the create skill.
-  const isCreateSkillRequest = (text: string): boolean =>
-    /^\/(?:skill:)?autoresearch-create(?:\s|$)/.test(text.trim());
+  // Autoresearch skills (create, hooks — excluding finalize which stops the loop)
+  // activate the experiment tools across every entry path: slash input, expanded
+  // <skill> tag in before_agent_start, and autonomous `read` of SKILL.md.
+  const isActivatingSkillRequest = (text: string): boolean =>
+    /^\/(?:skill:)?autoresearch-(?:create|hooks)(?:\s|$)/.test(text.trim());
 
-  const isExpandedCreateSkill = (text: string): boolean =>
-    /^<skill\s+name=["']autoresearch-create["'](?:\s|>)/.test(text.trim());
+  const isExpandedActivatingSkill = (text: string): boolean =>
+    /^<skill\s+name=["']autoresearch-(?:create|hooks)["'](?:\s|>)/.test(text.trim());
+
+  const isActivatingSkillReadPath = (rawPath: string): boolean =>
+    /\/autoresearch-(?:create|hooks)\/SKILL\.md$/.test(rawPath.replace(/\\/g, "/"));
 
   pi.on("input", async (event, ctx) => {
-    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
+    if (isActivatingSkillRequest(event.text)) {
+      await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
+    }
   });
 
-  // When Pi loads the autoresearch-create skill autonomously via `read` on SKILL.md
-  // (e.g. from a natural-language request instead of /skill:autoresearch-create),
-  // activate init_experiment & run_experiment immediately for the next tool call.
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "read") return;
     const rawPath = (event.input as { path?: unknown } | undefined)?.path;
-    if (typeof rawPath === "string" && rawPath.replace(/\\/g, "/").endsWith("/autoresearch-create/SKILL.md")) {
+    if (typeof rawPath === "string" && isActivatingSkillReadPath(rawPath)) {
       await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
     }
   });
@@ -2070,7 +2073,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     getRuntime(ctx).abortRequested = false;
     // Also handle callers that already expanded the skill before delivery.
     const prompt = event.prompt ?? "";
-    if (isCreateSkillRequest(prompt) || isExpandedCreateSkill(prompt)) {
+    if (isActivatingSkillRequest(prompt) || isExpandedActivatingSkill(prompt)) {
       await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
     }
     await dispatch(ctx, filesObserved(ctx, false));
