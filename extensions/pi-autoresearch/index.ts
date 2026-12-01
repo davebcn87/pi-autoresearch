@@ -1224,15 +1224,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // Session files can appear after startup (the create skill writes them) and
   // can be deleted to stop. Looked for before a run starts and when a turn completes.
   const filesObserved = (ctx: ExtensionContext, atTurnEnd: boolean): loop.Event => {
-    const workDir = resolveWorkDir(ctx.cwd);
     const present = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
-    const autoActivate = present && shouldAutoActivateAutoresearch(
-      ctx.cwd,
-      workDir,
-      present,
-      recordedActivationDecision(ctx, workDir),
-    );
-    return { type: "files_observed", present, autoActivate, atTurnEnd };
+    return { type: "files_observed", present, mode: present ? restoredMode(ctx, present) : "off", atTurnEnd };
   };
 
   // -----------------------------------------------------------------------

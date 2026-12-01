@@ -66,7 +66,7 @@ Takes(r, e) ==
 Aborting(r) == abort \/ (Busy /\ Has(r.fx, "abort"))
 
 FilesEvent(atTurnEnd) ==
-    [type |-> "files_observed", present |-> Files, autoActivate |-> AutoActivate, atTurnEnd |-> atTurnEnd]
+    [type |-> "files_observed", present |-> Files, mode |-> RestoredMode, atTurnEnd |-> atTurnEnd]
 ReloadReply(streak, atTurnEnd) ==
     [type |-> "session_reloaded", busy |-> TRUE, failureStreak |-> streak, atTurnEnd |-> atTurnEnd]
 
@@ -143,7 +143,8 @@ TurnEnd ==
         /\ Takes(r, e)
         /\ abort' = Aborting(r)
         /\ dirty' = (dirty \/ (CompactsIn(r.fx) /\ ~turnLogged))
-        /\ observed' = (observed \/ outcome = "completed")
+        \* A loop waiting for its abort ignores the files; the next prompt looks again.
+        /\ observed' = (observed \/ (outcome = "completed" /\ r.state.phase # "stopping"))
         /\ pi' \in CASE outcome = "error"   -> {"failed"}
                      [] outcome = "aborted" -> {"ended"}
                      [] Continues(r.fx)     -> {"turn"}

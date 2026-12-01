@@ -167,7 +167,18 @@ test("the iteration limit stops the loop, or pauses it when a playbook exists", 
 
   const [pausedState, pausedEffects] = step(running(), logged({ limitReached: true, playbook: true }));
   assert.equal(pausedState.phase, "paused");
-  assert.deepEqual(pausedEffects, [{ type: "record", mode: "off" }, { type: "record", mode: "paused" }, { type: "abort" }]);
+  assert.deepEqual(pausedEffects, [{ type: "record", mode: "paused" }, { type: "abort" }]);
+});
+
+test("an experiment logged after the loop was paused or stopped leaves the user's decision alone", () => {
+  // Found by TLC (ReloadKeepsMode): pause while run_experiment is finishing the last allowed run.
+  const pausedState = step(running(), { type: "pause_requested", busy: true })[0];
+  const stoppingState = step(running(), { type: "off_requested", busy: true, playbook: false })[0];
+  for (const state of [pausedState, stoppingState, init()]) {
+    for (const playbook of [true, false]) {
+      assert.deepEqual(step(state, logged({ limitReached: true, playbook })), [state, []]);
+    }
+  }
 });
 
 test("a logged experiment announces the next iteration only while the loop is on", () => {
@@ -180,16 +191,17 @@ test("a logged experiment announces the next iteration only while the loop is on
 });
 
 test("session files: appearing recovers the mode, disappearing stops it", () => {
-  const seen = { type: "files_observed", present: true, autoActivate: true, atTurnEnd: true };
+  const seen = { type: "files_observed", present: true, mode: "on", atTurnEnd: true };
   const [waiting, reload] = step(init(), seen);
   assert.deepEqual(reload, [{ type: "reload_session", atTurnEnd: true }]);
   const [state, effects] = step(waiting, { type: "session_reloaded", busy: true, failureStreak: 0, atTurnEnd: true });
   assert.equal(state.phase, "running");
   assert.deepEqual(types(effects), ["record", "notify", "repair_turn"]);
   assert.deepEqual(step(state, seen)[1], [], "recover only once");
-  assert.deepEqual(step(init(), { ...seen, autoActivate: false })[1], [], "a manual off wins");
+  assert.deepEqual(step(init(), { ...seen, mode: "off" })[1], [], "a manual off wins");
+  assert.equal(step(init(), { ...seen, mode: "paused" })[0].phase, "paused", "as a reload would restore it");
 
-  const gone = { type: "files_observed", present: false, autoActivate: false, atTurnEnd: true };
+  const gone = { type: "files_observed", present: false, mode: "off", atTurnEnd: true };
   assert.deepEqual(step(state, gone), [{ phase: "stopping", filesSeen: false }, [{ type: "abort" }]]);
   assert.equal(step(step(state, { type: "pause_requested", busy: false })[0], gone)[0].phase, "off");
 });
@@ -223,7 +235,7 @@ test("random event sequences keep the machine's invariants", () => {
   const streak = () => pick([0, 0, 0, 21]);
   const events = [
     () => ({ type: "session_restored", mode: pick(["on", "paused", "off"]), files: bool() }),
-    () => ({ type: "files_observed", present: bool(), autoActivate: bool(), atTurnEnd: bool() }),
+    () => ({ type: "files_observed", present: bool(), mode: pick(["on", "paused", "off"]), atTurnEnd: bool() }),
     () => ({ type: "session_reloaded", busy: bool(), failureStreak: streak(), atTurnEnd: bool() }),
     () => AGENT_START,
     () => turnEnd({ outcome: outcome(), compactEvery: pick([null, 1, 2]), contextOverLimit: bool(), failureStreak: streak(), playbook: bool() }),

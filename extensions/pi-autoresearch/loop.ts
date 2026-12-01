@@ -66,7 +66,8 @@ export type Mode = "on" | "paused" | "off";
 export type Event =
   // The session: what was persisted, and what is on disk.
   | { readonly type: "session_restored"; readonly mode: Mode; readonly files: boolean }
-  | { readonly type: "files_observed"; readonly present: boolean; readonly autoActivate: boolean; readonly atTurnEnd: boolean }
+  /** `mode` is what a reload would restore right now, from the recorded decision and the files. */
+  | { readonly type: "files_observed"; readonly present: boolean; readonly mode: Mode; readonly atTurnEnd: boolean }
   /** The reply to `reload_session`. */
   | { readonly type: "session_reloaded"; readonly busy: boolean; readonly failureStreak: number; readonly atTurnEnd: boolean }
   // Pi's run.
@@ -211,7 +212,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       case "session_restored":
         return restored(state, event.mode, event.files);
       case "files_observed":
-        return filesObserved(state, event.present, event.autoActivate, event.atTurnEnd);
+        return filesObserved(state, event.present, event.mode, event.atTurnEnd);
       case "session_reloaded":
         return reloaded(state, event.busy, event.failureStreak, event.atTurnEnd);
       case "agent_start":
@@ -262,7 +263,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     return stay(off(seen));
   }
 
-  function filesObserved(state: State, present: boolean, autoActivate: boolean, atTurnEnd: boolean): Transition {
+  function filesObserved(state: State, present: boolean, mode: Mode, atTurnEnd: boolean): Transition {
     if (!present) {
       if (!state.filesSeen) return stay(state);
       // Deleting .auto is an explicit stop, from a paused session too.
@@ -270,7 +271,9 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       return state.phase === "running" ? [stopping(gone), [ABORT]] : stay(off(gone));
     }
     const seen: State = { ...state, filesSeen: true };
-    if (state.phase !== "off" || !autoActivate) return stay(seen);
+    // Files that appear bring the session back as a reload would, so the two never disagree.
+    if (state.phase !== "off" || mode === "off") return stay(seen);
+    if (mode === "paused") return stay(paused(seen, ZERO));
     return [seen, [{ type: "reload_session", atTurnEnd }]];
   }
 
@@ -373,13 +376,15 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   }
 
   function logged(state: State, limitReached: boolean, playbook: boolean): Transition {
-    if (state.phase === "paused") return [state, limitReached ? [record("off")] : NONE];
+    // A run_experiment still in flight when the loop was paused or stopped
+    // logs its result, and changes nothing else: the user's decision stands.
+    if (!isOn(state)) return stay(state);
     if (limitReached) {
       // A limit must not leave a playbook-backed loop silently off.
-      if (!playbook) return [stopping(state), [record("off"), ABORT]];
-      return [paused(state, ZERO), [record("off"), ...(isOn(state) ? [record("paused")] : []), ABORT]];
+      return playbook
+        ? [paused(state, ZERO), [record("paused"), ABORT]]
+        : [stopping(state), [record("off"), ABORT]];
     }
-    if (!isOn(state)) return stay(state);
     const counts: Counts = {
       ...state.counts,
       logged: true,

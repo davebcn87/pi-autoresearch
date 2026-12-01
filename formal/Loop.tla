@@ -72,14 +72,16 @@ OnRestored(s, e) ==
       [] e.mode = "paused" -> Stay(Paused(seen, Zero))
       [] OTHER             -> Stay(Off(seen))
 
-\* Deleting .auto is an explicit stop, from a paused session too.
+\* Deleting .auto is an explicit stop, from a paused session too. Files that
+\* appear bring the session back as a reload would: e.mode is what it would restore.
 OnFilesObserved(s, e) ==
     IF ~e.present
     THEN IF ~s.filesSeen THEN Stay(s)
          ELSE LET gone == [filesSeen |-> FALSE] IN
               IF s.phase = "running" THEN To(Stopping(gone), <<Abort>>) ELSE Stay(Off(gone))
     ELSE LET seen == [s EXCEPT !.filesSeen = TRUE] IN
-         IF s.phase # "off" \/ ~e.autoActivate THEN Stay(seen)
+         IF s.phase # "off" \/ e.mode = "off" THEN Stay(seen)
+         ELSE IF e.mode = "paused" THEN Stay(Paused(seen, Zero))
          ELSE To(seen, <<ReloadSession(e.atTurnEnd)>>)
 
 OnReloaded(s, e) ==
@@ -161,14 +163,13 @@ OnInitialized(s, e) ==
     IN To(Engaged("running", s, counts, FALSE),
           <<Record("on")>> \o (IF IsOn(s) THEN <<>> ELSE <<Announce>>))
 
-\* An iteration limit must not leave a playbook-backed loop silently off.
+\* A run_experiment still in flight when the loop was paused or stopped changes
+\* nothing. An iteration limit must not leave a playbook-backed loop silently off.
 OnLogged(s, e) ==
-    IF s.phase = "paused" THEN To(s, IF e.limitReached THEN <<Record("off")>> ELSE <<>>)
+    IF ~IsOn(s) THEN Stay(s)
     ELSE IF e.limitReached
-         THEN IF ~e.playbook THEN To(Stopping(s), <<Record("off"), Abort>>)
-              ELSE To(Paused(s, Zero),
-                      <<Record("off")>> \o (IF IsOn(s) THEN <<Record("paused")>> ELSE <<>>) \o <<Abort>>)
-    ELSE IF ~IsOn(s) THEN Stay(s)
+         THEN IF e.playbook THEN To(Paused(s, Zero), <<Record("paused"), Abort>>)
+              ELSE To(Stopping(s), <<Record("off"), Abort>>)
     ELSE To(Engaged("running", s,
                     [s.counts EXCEPT !.logged = TRUE,
                                      !.sinceCompaction = @ + 1,
@@ -266,7 +267,7 @@ Streaks  == {0, FailureLimit + 1}
 
 Events ==
          [type : {"session_restored"}, mode : {"on", "paused", "off"}, files : BOOLEAN]
-    \cup [type : {"files_observed"}, present : BOOLEAN, autoActivate : BOOLEAN, atTurnEnd : BOOLEAN]
+    \cup [type : {"files_observed"}, present : BOOLEAN, mode : {"on", "paused", "off"}, atTurnEnd : BOOLEAN]
     \cup [type : {"session_reloaded"}, busy : BOOLEAN, failureStreak : Streaks, atTurnEnd : BOOLEAN]
     \cup [type : {"agent_start"}]
     \cup [type : {"turn_end"}, outcome : Outcomes, compactEvery : {0, CompactEvery},
