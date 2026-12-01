@@ -458,6 +458,7 @@ export function buildExperimentTips(opts: {
   consecutiveNonKeep: number;
   lastGoodSha: string;
   hasCustomTimingSpans: boolean;
+  hasIdeas?: boolean;
   longestPole?: string;
 }): string[] {
   const tips: string[] = [];
@@ -476,6 +477,18 @@ export function buildExperimentTips(opts: {
     tips.push(
       `⏱️ Slow run (${mins}m > ${goalMins}m target): optimize \`.auto/measure.sh\` to reach benchmarkable signal faster (or raise \`experimentTimeGoalSeconds\` in \`.auto/config.json\`).${poleNote}${markerNote}`
     );
+  }
+
+  if (opts.consecutiveNonKeep >= 2 && opts.consecutiveNonKeep < CONSECUTIVE_FAIL_TIP_THRESHOLD) {
+    if (opts.hasIdeas) {
+      tips.push(
+        `💡 ${opts.consecutiveNonKeep} consecutive non-keep runs: consider reading \`.auto/ideas.md\` for fresh directions and pruning/updating it with what you just learned.`
+      );
+    } else {
+      tips.push(
+        `💡 ${opts.consecutiveNonKeep} consecutive non-keep runs: consider maintaining \`.auto/ideas.md\` with hypotheses and dead-ends so you don't repeat work.`
+      );
+    }
   }
 
   if (opts.consecutiveNonKeep >= CONSECUTIVE_FAIL_TIP_THRESHOLD) {
@@ -2856,12 +2869,20 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const longestPole = fullTiming.longestPole
         ? `${fullTiming.longestPole.name} (${formatDuration(fullTiming.longestPole.durationMs / 1000)})`
         : undefined;
+      const ideasPath = sessionFilePath(workDir, "ideas");
+      let hasIdeas = false;
+      try {
+        hasIdeas = fs.existsSync(ideasPath) && fs.readFileSync(ideasPath, "utf-8").trim().length > 0;
+      } catch {
+        // ignore
+      }
       const coachingTips = buildExperimentTips({
         durationSeconds,
         timeGoalSeconds: readExperimentTimeGoalSeconds(ctx.cwd),
         consecutiveNonKeep,
         lastGoodSha,
         hasCustomTimingSpans,
+        hasIdeas,
         longestPole,
       });
       for (const tip of coachingTips) {

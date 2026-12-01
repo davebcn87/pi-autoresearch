@@ -5,11 +5,33 @@ import { buildExperimentTips } from "../extensions/pi-autoresearch/index.ts";
 test("buildExperimentTips stays silent for fast healthy runs", () => {
   const tips = buildExperimentTips({
     durationSeconds: 45,
-    consecutiveNonKeep: 2,
+    consecutiveNonKeep: 1,
     lastGoodSha: "abc1234",
     hasCustomTimingSpans: false,
   });
   assert.deepEqual(tips, []);
+});
+
+test("buildExperimentTips suggests reading/maintaining .auto/ideas.md after 2 consecutive non-keep runs", () => {
+  const withIdeas = buildExperimentTips({
+    durationSeconds: 45,
+    consecutiveNonKeep: 2,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+    hasIdeas: true,
+  });
+  assert.equal(withIdeas.length, 1);
+  assert.match(withIdeas[0], /reading `\.auto\/ideas\.md`/);
+
+  const withoutIdeas = buildExperimentTips({
+    durationSeconds: 45,
+    consecutiveNonKeep: 3,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: true,
+    hasIdeas: false,
+  });
+  assert.equal(withoutIdeas.length, 1);
+  assert.match(withoutIdeas[0], /maintaining `\.auto\/ideas\.md`/);
 });
 
 test("buildExperimentTips coaches slow runs (>5m) with longest pole and TIMING marker suggestion", () => {
