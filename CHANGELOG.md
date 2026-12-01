@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-30
+
+### Added
+
+- **Pi-native session-tree experiment log** (`extensions/pi-autoresearch/session-log.ts`): `init_experiment` and `run_experiment` persist `autoresearch-config` / `autoresearch-run` custom entries directly in Pi's session tree (`ctx.sessionManager.getBranch()`), with automatic `.auto/` exclusion in `.git/info/exclude` (worktree-aware) and a gitignored `.auto/log.jsonl` mirror. Pi `/tree` and `/fork` branch/rewind experiment history natively, and code branches stay 100% pure code commits.
+- **Multi-objective Pareto frontier mode** (`extensions/pi-autoresearch/pareto.ts`): `init_experiment` accepts 2+ co-equal `objectives` (with optional `min_delta_percent` ε-dominance noise guard). Non-dominated keeps maintain convention-named `autoresearch/frontier/run-<N>` git branches, automatically prune strictly dominated frontier branches, render a `Frontier (K):` summary + `★#N` markers in the TUI, and emit GEPA-style reflective crossover tips (`git diff`) via `tips.ts`.
+
+### Changed
+
+- **Rewritten skills, prompts, and docs:** updated `before_agent_start` system prompt, tool descriptions/guidelines, `autoresearch-create`, `autoresearch-finalize`, `autoresearch-hooks`, and `README.md` for Pi-native session logging and Pareto frontier workflows.
+
 ## [2.1.0] - 2026-11-30
 
 ### Added
