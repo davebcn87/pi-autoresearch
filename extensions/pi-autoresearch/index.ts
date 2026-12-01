@@ -923,6 +923,26 @@ function createRuntimeStore() {
 // Dashboard table renderer (pure function, no UI deps)
 // ---------------------------------------------------------------------------
 
+export function renderRecentSparkline(
+  runs: readonly ExperimentResult[],
+  unit: string,
+  th: Pick<Theme, "fg">,
+  maxRuns: number = 24
+): string {
+  if (runs.length === 0) return "";
+  const slice = runs.slice(-maxRuns);
+  return slice
+    .map((r) => {
+      if (r.status === "keep") {
+        const label = Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "●";
+        return th.fg("success", label);
+      }
+      if (r.status === "discard") return th.fg("warning", "●");
+      return th.fg("error", "●");
+    })
+    .join(" ");
+}
+
 function renderDashboardLines(
   st: ExperimentState,
   width: number,
@@ -1805,12 +1825,13 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             safeWidth - 3 - 1 - visibleWidth(title) - 1 - (hint ? visibleWidth(hint) + 1 : 0)
           );
 
-          // Compact summary + last 3 runs (cached by width); full history lives in /autoresearch dashboard
-          const dashboardLines = renderDashboardLines(
+          // Compact 4–5 line widget: title, Runs+timing, Baseline, Progress (+ major secondaries),
+          // and a single-line colored sparkline of the last 24 runs. Full table in /autoresearch dashboard.
+          const summaryLines = renderDashboardLines(
             state,
             safeWidth,
             theme,
-            3,
+            0,
             dashboardHintVariants()
           );
           const compact: string[] = [
@@ -1823,8 +1844,24 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
               "…",
               true
             ),
-            ...dashboardLines,
           ];
+          for (const line of summaryLines) {
+            if (line.includes("#") && line.includes("commit") && line.includes("status")) break;
+            compact.push(line);
+          }
+          const segRuns = currentResults(state.results, state.currentSegment);
+          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24);
+          if (spark) {
+            const latest = segRuns[segRuns.length - 1];
+            const latestIdx = state.results.length;
+            const latestDesc = latest?.description ? ` — ${latest.description}` : "";
+            compact.push(
+              truncateToWidth(
+                `  ${theme.fg("muted", "History:")}  ${spark}  ${theme.fg("dim", `last #${latestIdx} ${latest?.status ?? ""}${latestDesc}`)}`,
+                safeWidth
+              )
+            );
+          }
 
           cachedWidth = safeWidth;
           cachedLines = compact;
