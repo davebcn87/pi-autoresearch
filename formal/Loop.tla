@@ -21,7 +21,6 @@ InitState == [phase |-> "off", filesSeen |-> FALSE]
 IsOn(s) == s.phase \in {"idle", "running"}
 
 Off(s)      == [phase |-> "off", filesSeen |-> s.filesSeen]
-Stopping(s) == [phase |-> "stopping", filesSeen |-> s.filesSeen]
 Paused(s, sinceCompaction) ==
     [phase |-> "paused", filesSeen |-> s.filesSeen, sinceCompaction |-> sinceCompaction]
 \* p holds sinceCompaction, resumes, compacted and staleAbort; a run in flight also logged and loggedThisTurn.
@@ -33,7 +32,7 @@ Running(s, p) ==
      resumes |-> p.resumes, compacted |-> p.compacted, staleAbort |-> p.staleAbort,
      logged |-> p.logged, loggedThisTurn |-> p.loggedThisTurn]
 
-SinceCompactionOf(s) == IF s.phase \in {"off", "stopping"} THEN 0 ELSE s.sinceCompaction
+SinceCompactionOf(s) == IF s.phase = "off" THEN 0 ELSE s.sinceCompaction
 LoggedIn(s)          == s.phase = "running" /\ s.logged
 LoggedThisTurnIn(s)  == s.phase = "running" /\ s.loggedThisTurn
 
@@ -91,7 +90,7 @@ OnFilesObserved(s, e) ==
     IF ~e.present
     THEN IF ~s.filesSeen THEN Stay(s)
          ELSE LET gone == [filesSeen |-> FALSE] IN
-              IF s.phase = "running" THEN To(Stopping(gone), <<Abort>>) ELSE Stay(Off(gone))
+              To(Off(gone), IF s.phase = "running" THEN <<Abort>> ELSE <<>>)
     ELSE LET seen == [s EXCEPT !.filesSeen = TRUE] IN
          IF s.phase # "off" \/ e.mode = "off" THEN Stay(seen)
          ELSE IF e.mode = "paused" THEN Stay(Paused(seen, 0))
@@ -154,15 +153,13 @@ OnBeforeSettle(s, e) ==
 \* Esc is a pause: nothing restarts until the user says so. An abort from before
 \* the loop was turned on is not that Esc.
 OnSettled(s, e) ==
-    CASE s.phase = "stopping" -> Stay(Off(s))
-      [] ~IsOn(s)             -> Stay(s)
-      [] OTHER ->
-         IF e.aborted /\ ~s.staleAbort THEN To(Paused(s, s.sinceCompaction), <<Record("paused")>>)
-         ELSE Stay(Idle(s, [s EXCEPT !.compacted = FALSE, !.staleAbort = FALSE]))
+    IF ~IsOn(s) THEN Stay(s)
+    ELSE IF e.aborted /\ ~s.staleAbort THEN To(Paused(s, s.sinceCompaction), <<Record("paused")>>)
+    ELSE Stay(Idle(s, [s EXCEPT !.compacted = FALSE, !.staleAbort = FALSE]))
 
 OnCompacted(s, e) ==
-    CASE s.phase \in {"off", "stopping"} -> Stay(s)
-      [] s.phase = "paused"              -> Stay(Paused(s, 0))
+    CASE s.phase = "off"    -> Stay(s)
+      [] s.phase = "paused" -> Stay(Paused(s, 0))
       [] OTHER ->
          IF e.willRetry THEN Stay([s EXCEPT !.sinceCompaction = 0])
          ELSE IF e.reason = "manual" \/ (s.phase = "idle" /\ e.idle)
@@ -191,7 +188,7 @@ OnLogged(s, e) ==
     IF ~IsOn(s) THEN Stay(s)
     ELSE IF e.limitReached
          THEN IF e.playbook THEN To(Paused(s, 0), <<Record("paused"), Abort>>)
-              ELSE To(Stopping(s), <<Record("off"), Abort>>)
+              ELSE To(Off(s), <<Record("off"), Abort>>)
     ELSE To(Running(s, [sinceCompaction |-> s.sinceCompaction + 1, resumes |-> s.resumes,
                         compacted |-> s.compacted, staleAbort |-> s.staleAbort,
                         logged |-> TRUE, loggedThisTurn |-> TRUE]),
@@ -201,7 +198,7 @@ OnLogged(s, e) ==
 (* The user *)
 
 OnCreateSkill(s, e) ==
-    IF IsOn(s) \/ s.phase = "stopping" THEN Stay(s)
+    IF IsOn(s) THEN Stay(s)
     ELSE To(TurnedOn(s, e.busy, e.aborting), <<Record("on"), Notify("create_skill_started")>>)
 
 \* An aborted run never drains its queue: the kickoff waits for it to settle.
@@ -220,8 +217,7 @@ OnPause(s, busy, then) ==
     To(Paused(s, 0), <<Record("paused")>> \o AbortIfRunning(s, busy) \o then)
 
 OnStop(s, busy, then) ==
-    LET aborting == AbortIfRunning(s, busy) IN
-    To(IF aborting # <<>> THEN Stopping(s) ELSE Off(s), <<Record("off")>> \o aborting \o then)
+    To(Off(s), <<Record("off")>> \o AbortIfRunning(s, busy) \o then)
 
 OnOffRequested(s, e) ==
     IF e.playbook THEN OnPause(s, e.busy, <<Notify("paused")>>)
@@ -277,7 +273,7 @@ CONSTANTS
 Sizes == 0..MaxSinceCompaction
 
 States ==
-         [phase : {"off", "stopping"}, filesSeen : BOOLEAN]
+         [phase : {"off"}, filesSeen : BOOLEAN]
     \cup [phase : {"paused"}, filesSeen : BOOLEAN, sinceCompaction : Sizes]
     \cup [phase : {"idle"}, filesSeen : BOOLEAN, sinceCompaction : Sizes, resumes : 0..ResumeLimit,
           compacted : BOOLEAN, staleAbort : BOOLEAN]

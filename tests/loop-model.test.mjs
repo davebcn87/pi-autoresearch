@@ -59,7 +59,7 @@ test("step takes every row of the model's table, and lands where the model says"
 test("the table covers every kind of event and starts where the code starts", () => {
   assert.deepEqual([...new Set(table.events.map((event) => event.type))].sort(), [...EVENT_TYPES].sort());
   assert.ok(table.states.some((state) => JSON.stringify(state) === JSON.stringify(init())));
-  for (const phase of ["off", "stopping", "paused", "idle", "running"]) {
+  for (const phase of ["off", "paused", "idle", "running"]) {
     assert.ok(table.states.some((state) => state.phase === phase), `no ${phase} state in the table`);
   }
 });

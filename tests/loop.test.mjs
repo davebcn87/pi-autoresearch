@@ -47,15 +47,14 @@ test("starting records the decision, notifies, and sends the kickoff", () => {
   assert.deepEqual(step(init(), start({ resume: true, resumable: false })), [init(), [{ type: "notify", message: "nothing_to_resume" }]]);
 });
 
-test("stopping mid-run fences late events until Pi settles the aborted run", () => {
+test("stopping mid-run aborts it, and nothing the aborted run does turns the loop back on", () => {
   const [stoppingState, effects] = step(running(logged()), { type: "off_requested", busy: true, playbook: false });
-  assert.equal(stoppingState.phase, "stopping");
+  assert.equal(stoppingState.phase, "off");
   assert.deepEqual(types(effects), ["record", "abort", "stop_dashboard", "clear_ui", "notify"]);
   assert.deepEqual(effects[0], { type: "record", mode: "off" });
 
   const late = run([logged(), compact(), turnEnd({ compactEvery: 1 }), beforeSettle()], stoppingState);
-  assert.equal(late.state.phase, "stopping");
-  assert.deepEqual(late.effects, []);
+  assert.deepEqual(late, { state: { phase: "off", filesSeen: false }, effects: [] });
   assert.deepEqual(step(late.state, settled(true)), [{ phase: "off", filesSeen: false }, []]);
 });
 
@@ -174,7 +173,7 @@ test("Pi's own retries keep the run's work; only exhausted recovery pauses", () 
 
 test("the iteration limit stops the loop, or pauses it when a playbook exists", () => {
   const [stoppingState, effects] = step(running(), logged({ limitReached: true }));
-  assert.equal(stoppingState.phase, "stopping");
+  assert.equal(stoppingState.phase, "off");
   assert.deepEqual(effects, [{ type: "record", mode: "off" }, { type: "abort" }]);
 
   const [pausedState, pausedEffects] = step(running(), logged({ limitReached: true, playbook: true }));
@@ -214,7 +213,7 @@ test("session files: appearing recovers the mode, disappearing stops it", () => 
   assert.equal(step(init(), { ...seen, mode: "paused" })[0].phase, "paused", "as a reload would restore it");
 
   const gone = { type: "files_observed", present: false, mode: "off", atTurnEnd: true };
-  assert.deepEqual(step(state, gone), [{ phase: "stopping", filesSeen: false }, [{ type: "abort" }]]);
+  assert.deepEqual(step(state, gone), [{ phase: "off", filesSeen: false }, [{ type: "abort" }]]);
   assert.equal(step(step(state, { type: "pause_requested", busy: false })[0], gone)[0].phase, "off");
 });
 
@@ -231,7 +230,7 @@ test("a restore forgets files that are gone, so a later start is not taken for t
 test("finalize stops, waits for the abort to settle, then loads the skill", () => {
   const finalize = { type: "finalize_requested", busy: true, logged: true, playbook: false };
   const [state, effects] = step(running(logged()), finalize);
-  assert.equal(state.phase, "stopping");
+  assert.equal(state.phase, "off");
   assert.deepEqual(types(effects), ["record", "abort", "stop_dashboard", "clear_ui", "notify", "await_idle", "notify", "load_finalize_skill"]);
   assert.deepEqual(types(step(init(), finalize)[1]), ["notify", "load_finalize_skill"]);
   assert.deepEqual(step(init(), { ...finalize, logged: false })[1], [{ type: "notify", message: "nothing_to_finalize" }]);
@@ -244,6 +243,10 @@ test("each phase carries only what it can use", () => {
   assert.equal(fields(step(on, settled(false))[0]), "compacted filesSeen phase resumes sinceCompaction staleAbort");
   assert.equal(fields(step(on, settled(true))[0]), "filesSeen phase sinceCompaction");
   assert.equal(fields(step(on, { type: "off_requested", busy: true, playbook: false })[0]), "filesSeen phase");
+  // The create skill typed while the stopped run is still being aborted turns the loop on, and that abort does not pause it.
+  const stopped = step(on, { type: "off_requested", busy: true, playbook: false })[0];
+  const again = step(stopped, { type: "create_skill_invoked", busy: true, aborting: true })[0];
+  assert.equal(step(again, settled(true))[0].phase, "idle");
   // What the conversation holds outlives a pause; what the run held does not.
   const resumed = run([settled(true), start(), AGENT_START], on).state;
   assert.deepEqual([resumed.sinceCompaction, resumed.logged, resumed.loggedThisTurn, resumed.resumes], [1, false, false, 0]);
@@ -300,7 +303,7 @@ test("random event sequences keep the machine's invariants", () => {
       if (lifecycle.has(event.type) && !isOn(state)) assert.equal(isOn(next), false, "Pi's run never revives a loop");
       if ("outcome" in event && event.outcome !== "completed") assert.equal(continued, false);
       if ("failureStreak" in event && event.failureStreak > LIMITS.failureStreak) assert.equal(continued, false);
-      if (event.type === "agent_settled") assert.ok(next.phase !== "running" && next.phase !== "stopping");
+      if (event.type === "agent_settled") assert.notEqual(next.phase, "running");
       if (event.type === "agent_settled" && isOn(next)) assert.equal(next.staleAbort, false);
       if (next.phase === "paused" && isOn(state) && event.type !== "session_restored") assert.ok(effects.some((e) => e.type === "record" && e.mode === "paused"), "every pause is recorded");
       state = next;

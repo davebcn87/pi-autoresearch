@@ -24,10 +24,8 @@
  * cannot be built.
  */
 export type State =
-  /** Autoresearch mode is off. */
+  /** Autoresearch mode is off. Pi's run, if one is still being aborted, cannot turn it back on. */
   | { readonly phase: "off"; readonly filesSeen: boolean }
-  /** Off, and waiting for the run it aborted to settle. Late events must not revive it. */
-  | { readonly phase: "stopping"; readonly filesSeen: boolean }
   /** Off for now, visibly, until the user resumes. */
   | { readonly phase: "paused"; readonly filesSeen: boolean } & Context
   /** On, between Pi's runs as far as the loop knows. */
@@ -208,7 +206,6 @@ type Seen = { readonly filesSeen: boolean };
 const QUIET: Run = { logged: false, loggedThisTurn: false };
 
 const off = (s: Seen): State => ({ phase: "off", filesSeen: s.filesSeen });
-const stopping = (s: Seen): State => ({ phase: "stopping", filesSeen: s.filesSeen });
 const paused = (s: Seen, sinceCompaction: number): State => ({ phase: "paused", filesSeen: s.filesSeen, sinceCompaction });
 const idle = (s: Seen, { sinceCompaction, resumes, compacted, staleAbort }: Context & Engagement): State => ({
   phase: "idle",
@@ -299,6 +296,10 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     }
   };
 
+  function abortIfRunning(state: State, busy: boolean): readonly Effect[] {
+    return busy || state.phase === "running" ? [ABORT] : NONE;
+  }
+
   // --- the session -------------------------------------------------------
 
   function restored(mode: Mode, files: boolean): Transition {
@@ -313,7 +314,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       if (!state.filesSeen) return stay(state);
       // Deleting .auto is an explicit stop, from a paused session too.
       const gone = { filesSeen: false };
-      return state.phase === "running" ? [stopping(gone), [ABORT]] : stay(off(gone));
+      return [off(gone), abortIfRunning(state, false)];
     }
     const seen: State = { ...state, filesSeen: true };
     // Files that appear bring the session back as a reload would, so the two never disagree.
@@ -378,7 +379,6 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   }
 
   function settled(state: State, aborted: boolean): Transition {
-    if (state.phase === "stopping") return stay(off(state));
     if (!isOn(state)) return stay(state);
     // Esc is a pause, not a failed iteration: nothing restarts until the user says so.
     // An abort from before the loop was turned on is not that Esc.
@@ -387,7 +387,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   }
 
   function compactedBy(state: State, event: Extract<Event, { type: "session_compact" }>): Transition {
-    if (state.phase === "off" || state.phase === "stopping") return stay(state);
+    if (state.phase === "off") return stay(state);
     if (state.phase === "paused") return stay(paused(state, 0));
     if (event.willRetry) return stay({ ...state, sinceCompaction: 0 });
     // A manual or idle compaction is not a boundary Pi continues from, and a
@@ -418,7 +418,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
       // A limit must not leave a playbook-backed loop silently off.
       return playbook
         ? [paused(state, 0), [record("paused"), ABORT]]
-        : [stopping(state), [record("off"), ABORT]];
+        : [off(state), [record("off"), ABORT]];
     }
     return [
       running(state, { ...state, logged: true, loggedThisTurn: true, sinceCompaction: state.sinceCompaction + 1 }),
@@ -429,7 +429,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   // --- the user ----------------------------------------------------------
 
   function createSkillInvoked(state: State, busy: boolean, aborting: boolean): Transition {
-    if (isOn(state) || state.phase === "stopping") return stay(state);
+    if (isOn(state)) return stay(state);
     return [turnedOn(state, busy, aborting), [record("on"), notify("create_skill_started")]];
   }
 
@@ -448,17 +448,12 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     ];
   }
 
-  function abortIfRunning(state: State, busy: boolean): readonly Effect[] {
-    return busy || state.phase === "running" ? [ABORT] : NONE;
-  }
-
   function pauseRequested(state: State, busy: boolean, then: readonly Effect[]): Transition {
     return [paused(state, 0), [record("paused"), ...abortIfRunning(state, busy), ...then]];
   }
 
   function stopRequested(state: State, busy: boolean, then: readonly Effect[]): Transition {
-    const aborting = abortIfRunning(state, busy);
-    return [aborting.length > 0 ? stopping(state) : off(state), [record("off"), ...aborting, ...then]];
+    return [off(state), [record("off"), ...abortIfRunning(state, busy), ...then]];
   }
 
   function finalizeRequested(state: State, busy: boolean, hasLoggedRun: boolean, playbook: boolean): Transition {

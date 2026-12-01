@@ -144,8 +144,7 @@ TurnEnd ==
         /\ Takes(r, e)
         /\ abort' = Aborting(r)
         /\ dirty' = (dirty \/ (CompactsIn(r.fx) /\ ~turnLogged))
-        \* A loop waiting for its abort ignores the files; the next prompt looks again.
-        /\ observed' = (observed \/ (outcome = "completed" /\ r.state.phase # "stopping"))
+        /\ observed' = (observed \/ outcome = "completed")
         /\ pi' \in CASE outcome = "error"   -> {"failed"}
                      [] outcome = "aborted" -> {"ended"}
                      [] Continues(r.fx)     -> {"turn"}
@@ -226,8 +225,7 @@ Start    == \E resume \in BOOLEAN :
     Command([type |-> "start_requested", aborting |-> abort, resume |-> resume, resumable |-> Files,
              playbook |-> playbook, goal |-> "goal"],
             halted /\ resume /\ ~Files)
-CreateSkill == Command([type |-> "create_skill_invoked", busy |-> Busy, aborting |-> abort],
-                       halted /\ loop.phase = "stopping")
+CreateSkill == Command([type |-> "create_skill_invoked", busy |-> Busy, aborting |-> abort], FALSE)
 
 \* The create skill, the agent or the user writes the playbook; anyone can delete .auto.
 WritePlaybook ==
@@ -274,9 +272,6 @@ StopMeansStop == halted => ~IsOn(loop)
 \* What the loop believes about Pi is true: it is never "running" with no run in flight.
 RunningMeansBusy == loop.phase = "running" => Busy
 
-\* A stop that waits for an abort is waiting for one that is coming.
-StoppingSettles == loop.phase = "stopping" => Busy /\ abort
-
 \* A reload brings the session back in the mode the user last saw.
 ModeOf(s) == CASE IsOn(s) -> "on" [] s.phase = "paused" -> "paused" [] OTHER -> "off"
 ReloadKeepsMode == (pi = "idle" /\ observed /\ Files) => RestoredMode = ModeOf(loop)
@@ -298,8 +293,8 @@ NeverContinues    == ~Has(fx, "continue")
 NeverCompacts     == ~CompactsIn(fx)
 NeverRepairs      == ~Has(fx, "repair_turn")
 NeverPausedByEsc  == ~(loop.phase = "paused" /\ sent.type = "agent_settled")
-NeverStopping     == loop.phase # "stopping"
+NeverStopsMidRun  == ~(loop.phase = "off" /\ abort)
 NeverHitsLimit    == ~(\E i \in DOMAIN fx : fx[i].type = "notify_stopped" /\ fx[i].limit = "resumes")
 NeverPausedByLimit == ~(loop.phase = "paused" /\ Has(fx, "notify_stopped"))
-NeverLateLog      == ~(sent.type = "experiment_logged" /\ loop.phase \in {"paused", "stopping", "off"})
+NeverLateLog      == ~(sent.type = "experiment_logged" /\ loop.phase \in {"paused", "off"})
 =============================================================================
