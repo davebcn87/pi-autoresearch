@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildExperimentTips } from "../extensions/pi-autoresearch/index.ts";
+
+test("buildExperimentTips stays silent for fast healthy runs", () => {
+  const tips = buildExperimentTips({
+    durationSeconds: 45,
+    consecutiveNonKeep: 2,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: false,
+  });
+  assert.deepEqual(tips, []);
+});
+
+test("buildExperimentTips coaches slow runs (>5m) with longest pole and TIMING marker suggestion", () => {
+  const tips = buildExperimentTips({
+    durationSeconds: 360,
+    consecutiveNonKeep: 0,
+    lastGoodSha: "abc1234",
+    hasCustomTimingSpans: false,
+    longestPole: "build (4m 10s)",
+  });
+  assert.equal(tips.length, 1);
+  assert.match(tips[0], /Slow run \(6\.0m > 5m target\)/);
+  assert.match(tips[0], /Longest pole: build \(4m 10s\)/);
+  assert.match(tips[0], /TIMING start <stage>/);
+});
+
+test("buildExperimentTips coaches 5+ consecutive non-keep runs with learning capture + safe revert command", () => {
+  const tips = buildExperimentTips({
+    durationSeconds: 30,
+    consecutiveNonKeep: 5,
+    lastGoodSha: "deadbee",
+    hasCustomTimingSpans: true,
+  });
+  assert.equal(tips.length, 1);
+  assert.match(tips[0], /5 consecutive non-keep runs/);
+  assert.match(tips[0], /\.auto\/ideas\.md/);
+  assert.match(tips[0], /prev_learning/);
+  assert.match(tips[0], /deadbee/);
+  assert.match(tips[0], /git checkout -- \./);
+});

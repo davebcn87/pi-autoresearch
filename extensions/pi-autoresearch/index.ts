@@ -449,6 +449,39 @@ function isBetter(
   return direction === "lower" ? current < best : current > best;
 }
 
+const SLOW_RUN_THRESHOLD_SECS = 300; // 5-minute default experiment time goal
+const CONSECUTIVE_FAIL_TIP_THRESHOLD = 5;
+
+export function buildExperimentTips(opts: {
+  durationSeconds: number;
+  consecutiveNonKeep: number;
+  lastGoodSha: string;
+  hasCustomTimingSpans: boolean;
+  longestPole?: string;
+}): string[] {
+  const tips: string[] = [];
+
+  if (opts.durationSeconds > SLOW_RUN_THRESHOLD_SECS) {
+    const mins = (opts.durationSeconds / 60).toFixed(1);
+    const poleNote = opts.longestPole ? ` Longest pole: ${opts.longestPole}.` : "";
+    const markerNote = opts.hasCustomTimingSpans
+      ? ""
+      : " Consider adding `TIMING start <stage>` / `TIMING end <stage>` markers in `.auto/measure.sh` to pinpoint where time goes.";
+    tips.push(
+      `⏱️ Slow run (${mins}m > 5m target): optimize \`.auto/measure.sh\` to reach benchmarkable signal faster.${poleNote}${markerNote}`
+    );
+  }
+
+  if (opts.consecutiveNonKeep >= CONSECUTIVE_FAIL_TIP_THRESHOLD) {
+    const revertCmd = `git checkout -- . ':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' && git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**'`;
+    tips.push(
+      `🧭 ${opts.consecutiveNonKeep} consecutive non-keep runs: capture what you learned first (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`run_experiment\`), then consider resetting to last known good (${opts.lastGoodSha}) with:\n   ${revertCmd}`
+    );
+  }
+
+  return tips;
+}
+
 /** Compute the median of a numeric array (returns 0 for empty arrays) */
 function sortedMedian(values: number[]): number {
   if (values.length === 0) return 0;
@@ -2793,6 +2826,30 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
           maxBytes: EXPERIMENT_MAX_BYTES,
         });
         text += `\n\n--- Checks output tail ---\n${checksTail.content.trim()}`;
+      }
+
+      // Contextual coaching tips: slow runs (>5m) & streak of 5+ non-keep runs
+      const segRuns = currentResults(state.results, state.currentSegment);
+      let consecutiveNonKeep = 0;
+      for (let i = segRuns.length - 1; i >= 0; i--) {
+        if (segRuns[i].status === "keep") break;
+        consecutiveNonKeep++;
+      }
+      const lastGoodRun = [...segRuns].reverse().find((r) => r.status === "keep");
+      const lastGoodSha = lastGoodRun?.commit || experiment.commit || "HEAD";
+      const hasCustomTimingSpans = fullTiming.spans.some((s) => s.source !== "automatic");
+      const longestPole = fullTiming.longestPole
+        ? `${fullTiming.longestPole.name} (${formatDuration(fullTiming.longestPole.durationMs / 1000)})`
+        : undefined;
+      const coachingTips = buildExperimentTips({
+        durationSeconds,
+        consecutiveNonKeep,
+        lastGoodSha,
+        hasCustomTimingSpans,
+        longestPole,
+      });
+      for (const tip of coachingTips) {
+        text += `\n${tip}`;
       }
 
       // Subtle progressive-disclosure hint when optional learning fields weren't used
