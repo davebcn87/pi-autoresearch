@@ -104,8 +104,8 @@ Initialized ==
     /\ pi = "turn" /\ ~abort /\ ~tool /\ IsOn(loop)
     /\ \E reinit \in BOOLEAN :
         LET e == [type |-> "experiment_initialized", reinit |-> reinit] IN Takes(Step(loop, e), e)
-    /\ log' = TRUE
-    /\ UNCHANGED <<pi, abort, tool, turnLogged, playbook, halted, dirty, observed>>
+    /\ log' = TRUE /\ observed' = (observed /\ Files)
+    /\ UNCHANGED <<pi, abort, tool, turnLogged, playbook, halted, dirty>>
 
 \* The agent calls run_experiment, which takes a while.
 ToolStarts ==
@@ -120,8 +120,8 @@ Logged ==
         LET e == [type |-> "experiment_logged", limitReached |-> limit, playbook |-> playbook]
             r == Step(loop, e)
         IN Takes(r, e) /\ abort' = Aborting(r)
-    /\ tool' = FALSE /\ turnLogged' = TRUE /\ log' = TRUE
-    /\ UNCHANGED <<pi, playbook, halted, dirty, observed>>
+    /\ tool' = FALSE /\ turnLogged' = TRUE /\ log' = TRUE /\ observed' = (observed /\ Files)
+    /\ UNCHANGED <<pi, playbook, halted, dirty>>
 
 \* Or the abort kills it before it logs anything.
 ToolKilled ==
@@ -211,8 +211,9 @@ Command(e, halts) ==
     /\ Takes(r, e)
     /\ abort' = Aborting(r)
     /\ log' = (log /\ ~Has(r.fx, "clear_log"))
+    /\ observed' = (observed /\ (Has(r.fx, "clear_log") => playbook))
     /\ halted' = halts
-    /\ UNCHANGED <<pi, tool, turnLogged, playbook, dirty, observed>>
+    /\ UNCHANGED <<pi, tool, turnLogged, playbook, dirty>>
 
 Pause    == Command([type |-> "pause_requested", busy |-> Busy], TRUE)
 TurnOff  == Command([type |-> "off_requested", busy |-> Busy, playbook |-> playbook], TRUE)
@@ -279,6 +280,9 @@ StoppingSettles == loop.phase = "stopping" => Busy /\ abort
 \* A reload brings the session back in the mode the user last saw.
 ModeOf(s) == CASE IsOn(s) -> "on" [] s.phase = "paused" -> "paused" [] OTHER -> "off"
 ReloadKeepsMode == (pi = "idle" /\ observed /\ Files) => RestoredMode = ModeOf(loop)
+
+\* The loop knows whether the session's files are there, once it has looked.
+SeesFiles == observed => loop.filesSeen = Files
 
 \* The conversation is only replaced by a summary after a turn that logged an
 \* experiment, when the tree is committed or reverted.

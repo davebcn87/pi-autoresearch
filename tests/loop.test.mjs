@@ -218,6 +218,16 @@ test("session files: appearing recovers the mode, disappearing stops it", () => 
   assert.equal(step(step(state, { type: "pause_requested", busy: false })[0], gone)[0].phase, "off");
 });
 
+test("a restore forgets files that are gone, so a later start is not taken for their deletion", () => {
+  // Found by TLC (SeesFiles): delete .auto, navigate the session tree, start again.
+  const withFiles = step(init(), { type: "session_restored", mode: "on", files: true })[0];
+  const afterTree = step(withFiles, { type: "session_restored", mode: "off", files: false })[0];
+  const started = step(afterTree, start({ playbook: false }))[0];
+  const [state, effects] = step(started, { type: "files_observed", present: false, mode: "off", atTurnEnd: false });
+  assert.equal(state.phase, "idle");
+  assert.deepEqual(effects, []);
+});
+
 test("finalize stops, waits for the abort to settle, then loads the skill", () => {
   const finalize = { type: "finalize_requested", busy: true, logged: true, playbook: false };
   const [state, effects] = step(running(logged()), finalize);

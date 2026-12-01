@@ -224,7 +224,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
   return function step(state, event) {
     switch (event.type) {
       case "session_restored":
-        return restored(state, event.mode, event.files);
+        return restored(event.mode, event.files);
       case "files_observed":
         return filesObserved(state, event.present, event.mode, event.atTurnEnd);
       case "session_reloaded":
@@ -270,8 +270,8 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
 
   // --- the session -------------------------------------------------------
 
-  function restored(state: State, mode: Mode, files: boolean): Transition {
-    const seen = { filesSeen: state.filesSeen || files };
+  function restored(mode: Mode, files: boolean): Transition {
+    const seen = { filesSeen: files };
     if (mode === "on") return stay(engaged("idle", seen, ZERO, false));
     if (mode === "paused") return stay(paused(seen, ZERO));
     return stay(off(seen));

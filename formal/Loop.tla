@@ -70,8 +70,8 @@ Stopped(cause) == [type |-> "notify_stopped", limit |-> cause.limit, count |-> c
 ----------------------------------------------------------------------------
 (* The session *)
 
-OnRestored(s, e) ==
-    LET seen == [filesSeen |-> s.filesSeen \/ e.files] IN
+OnRestored(e) ==
+    LET seen == [filesSeen |-> e.files] IN
     CASE e.mode = "on"     -> Stay(EngagedWith("idle", seen, Zero, FALSE, FALSE))
       [] e.mode = "paused" -> Stay(Paused(seen, Zero))
       [] OTHER             -> Stay(Off(seen))
@@ -230,7 +230,7 @@ OnFinalize(s, e) ==
 (* step *)
 
 Step(s, e) ==
-    CASE e.type = "session_restored"       -> OnRestored(s, e)
+    CASE e.type = "session_restored"       -> OnRestored(e)
       [] e.type = "files_observed"         -> OnFilesObserved(s, e)
       [] e.type = "session_reloaded"       -> OnReloaded(s, e)
       [] e.type = "agent_start"            -> OnAgentStart(s)
