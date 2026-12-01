@@ -61,6 +61,7 @@ import { resolveAutoresearchShortcuts, SHORTCUT_ACTIONS } from "./shortcuts.ts";
 import { getAutoresearchArgumentCompletions, isHelpRequest, renderAutoresearchHelp } from "./commands.ts";
 import { sessionFilePath, sessionFileCandidates, ensureParentDir, AUTO_DIR } from "./paths.ts";
 import * as loop from "./loop.ts";
+import { traceWriterFromEnv } from "./trace.ts";
 
 // ---------------------------------------------------------------------------
 // Experiment output limits (sent to LLM — keep small to save context)
@@ -1373,6 +1374,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // The loop: event → step → perform, replies fed straight back
   // -----------------------------------------------------------------------
 
+  const trace = traceWriterFromEnv();
+
   type Pending = void | Promise<void>;
   const isPending = (value: unknown): value is Promise<unknown> =>
     typeof (value as { then?: unknown } | null | undefined)?.then === "function";
@@ -1414,6 +1417,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     const before = runtime.loop;
     const [state, effects] = loop.step(before, event);
     runtime.loop = state;
+    trace?.({ at: Date.now(), session: getSessionKey(ctx), event, before, state, effects });
     reconcile(ctx, before, event);
     return performFrom(ctx, effects, 0, performed);
   };
