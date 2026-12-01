@@ -927,20 +927,26 @@ export function renderRecentSparkline(
   runs: readonly ExperimentResult[],
   unit: string,
   th: Pick<Theme, "fg">,
-  maxRuns: number = 24
+  maxRuns: number = 24,
+  runOffset: number = 0
 ): string {
   if (runs.length === 0) return "";
-  const slice = runs.slice(-maxRuns);
-  return slice
-    .map((r) => {
-      if (r.status === "keep") {
-        const label = Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "●";
-        return th.fg("success", label);
-      }
-      if (r.status === "discard") return th.fg("warning", "●");
-      return th.fg("error", "●");
-    })
-    .join(" ");
+  const start = Math.max(0, runs.length - maxRuns);
+  const items: string[] = [];
+  // Newest on the left so truncation on the right always preserves the latest runs.
+  for (let i = runs.length - 1; i >= start; i--) {
+    const r = runs[i];
+    const runNum = runOffset + i + 1;
+    if (r.status === "keep") {
+      const val = Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "•";
+      items.push(`${th.fg("dim", `#${runNum}`)} ${th.fg("success", val)}`);
+    } else if (r.status === "discard") {
+      items.push(th.fg("warning", "·"));
+    } else {
+      items.push(th.fg("error", "·"));
+    }
+  }
+  return items.join(" ");
 }
 
 function renderDashboardLines(
@@ -1850,7 +1856,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
             compact.push(line);
           }
           const segRuns = currentResults(state.results, state.currentSegment);
-          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24);
+          const runOffset = state.results.length - segRuns.length;
+          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24, runOffset);
           if (spark) {
             const latest = segRuns[segRuns.length - 1];
             const latestIdx = state.results.length;
@@ -3158,7 +3165,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const buildOverlayContent = (renderWidth: number): string[] => {
         const content = renderDashboardLines(state, renderWidth, theme, 0);
         const segRuns = currentResults(state.results, state.currentSegment);
-        const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 32);
+        const runOffset = state.results.length - segRuns.length;
+        const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 32, runOffset);
         if (spark) {
           const insertAt = content.findIndex(
             (l) => l.includes("#") && l.includes("commit") && l.includes("status")
