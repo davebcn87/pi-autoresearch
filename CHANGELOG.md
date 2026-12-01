@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **The loop's lifecycle is one pure state machine** (`extensions/pi-autoresearch/loop.ts`): `step(state, event)` returns the next state and the effects to perform, and `index.ts` performs them in one place. Decisions that used to live around `loop-state.ts` (pausing instead of stopping when a playbook exists, recording the mode, the `pause`/`off`/`clear`/`finalize`/start commands, recovering from session files) are now inside it.
+- **The loop has three phases: off, paused, on.** It no longer keeps its own guess at whether Pi is busy; the events that need to know carry it from Pi. A stop mid-run is just off, with no separate "stopping" phase.
+- **Three small behaviour changes follow from that:**
+  - `/skill:autoresearch-create` invoked right after a stop turns the loop on instead of being ignored.
+  - Session files that reappear while a stopped run is still aborting bring the session back at once, not on the next prompt.
+  - Deleting `.auto/` during a run always aborts that run, including on a loop turned on by a command partway through it.
+
+### Added
+
+- **The machine is modelled in TLA+** (`formal/`). TLC checks what the loop promises over every order of Pi, the user and the session files, and a test holds the real `step` to every row of the model. `pnpm model` runs the checks; see `formal/README.md`.
+
+### Fixed
+
+Found by the model:
+
+- Pausing while `run_experiment` was finishing the last run its iteration limit allows recorded "off" over the pause, so a reload showed the loop off instead of paused.
+- A paused session whose `.auto/` disappeared and came back stayed off until a reload, which then restored the pause.
+- Turning the loop on while a run was still being aborted (`/autoresearch pause`, `off` or Esc, then `/autoresearch resume` or a goal straight away) left it paused, with the kickoff stuck in the aborted run's queue.
+- Starting again after deleting `.auto/` and navigating the session tree switched the loop off on its first run.
+- The loop timing of the first experiment after an iteration limit stopped the loop no longer includes the time the loop sat stopped.
+
 ## [2.0.0] - 2026-11-27
 
 ### Breaking Changes
