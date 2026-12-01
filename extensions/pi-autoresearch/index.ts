@@ -1354,10 +1354,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         return announceIteration(ctx);
       case "kickoff":
         return kickoff(ctx, effect.playbook, effect.goal);
-      case "stop_dashboard":
-        stopDashboardServer();
-        return;
       case "clear_ui":
+        stopDashboardServer();
         clearSessionUi(ctx);
         return;
       case "clear_log":

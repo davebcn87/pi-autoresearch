@@ -47,7 +47,6 @@ RepairTurn       == [type |-> "repair_turn"]
 ReloadSession(t) == [type |-> "reload_session", atTurnEnd |-> t]
 Announce         == [type |-> "announce_iteration"]
 Kickoff(p, goal) == [type |-> "kickoff", playbook |-> p, goal |-> goal]
-StopDashboard    == [type |-> "stop_dashboard"]
 ClearUi          == [type |-> "clear_ui"]
 ClearLog(paused) == [type |-> "clear_log", paused |-> paused]
 AwaitIdle        == [type |-> "await_idle"]
@@ -194,14 +193,14 @@ OnStop(s, busy, then) == To(Off(s), <<Record("off")>> \o AbortIf(busy) \o then)
 
 OnOffRequested(s, e) ==
     IF e.playbook THEN OnPause(s, e.busy, <<Notify("paused")>>)
-    ELSE OnStop(s, e.busy, <<StopDashboard, ClearUi, Notify(IF e.busy THEN "off_aborting" ELSE "off")>>)
+    ELSE OnStop(s, e.busy, <<ClearUi, Notify(IF e.busy THEN "off_aborting" ELSE "off")>>)
 
 OnClearRequested(s, e) ==
     IF e.playbook THEN OnPause(s, e.busy, <<ClearLog(TRUE)>>) ELSE OnStop(s, e.busy, <<ClearLog(FALSE)>>)
 
 \* An aborted run never drains its queue, so the skill is sent once the abort has settled.
 OnFinalize(s, e) ==
-    LET settle == OnStop(s, e.busy, <<StopDashboard, ClearUi, Notify("finalized"), AwaitIdle>>)
+    LET settle == OnStop(s, e.busy, <<ClearUi, Notify("finalized"), AwaitIdle>>)
         stop   == IF IsOn(s) \/ s.phase = "paused" THEN settle ELSE Stay(s)
     IN IF ~e.logged
        THEN IF e.playbook THEN settle ELSE To(s, <<Notify("nothing_to_finalize")>>)

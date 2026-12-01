@@ -49,7 +49,7 @@ test("starting records the decision, notifies, and sends the kickoff", () => {
 test("stopping mid-run aborts it, and nothing the aborted run does turns the loop back on", () => {
   const [stoppingState, effects] = step(running(logged()), { type: "off_requested", busy: true, playbook: false });
   assert.equal(stoppingState.phase, "off");
-  assert.deepEqual(types(effects), ["record", "abort", "stop_dashboard", "clear_ui", "notify"]);
+  assert.deepEqual(types(effects), ["record", "abort", "clear_ui", "notify"]);
   assert.deepEqual(effects[0], { type: "record", mode: "off" });
 
   const late = run([logged(), compact(), turnEnd({ compactEvery: 1 }), beforeSettle()], stoppingState);
@@ -64,7 +64,7 @@ test("off with a playbook pauses instead, and an idle loop stops without an abor
 
   const [offState, offEffects] = step(run([start()]).state, { type: "off_requested", busy: false, playbook: false });
   assert.equal(offState.phase, "off");
-  assert.deepEqual(types(offEffects), ["record", "stop_dashboard", "clear_ui", "notify"]);
+  assert.deepEqual(types(offEffects), ["record", "clear_ui", "notify"]);
 });
 
 test("a compaction at turn end makes the next iteration log its own experiment", () => {
@@ -230,7 +230,7 @@ test("finalize stops, waits for the abort to settle, then loads the skill", () =
   const finalize = { type: "finalize_requested", busy: true, logged: true, playbook: false };
   const [state, effects] = step(running(logged()), finalize);
   assert.equal(state.phase, "off");
-  assert.deepEqual(types(effects), ["record", "abort", "stop_dashboard", "clear_ui", "notify", "await_idle", "notify", "load_finalize_skill"]);
+  assert.deepEqual(types(effects), ["record", "abort", "clear_ui", "notify", "await_idle", "notify", "load_finalize_skill"]);
   assert.deepEqual(types(step(init(), finalize)[1]), ["notify", "load_finalize_skill"]);
   assert.deepEqual(step(init(), { ...finalize, logged: false })[1], [{ type: "notify", message: "nothing_to_finalize" }]);
 });

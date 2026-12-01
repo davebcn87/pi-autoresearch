@@ -147,7 +147,7 @@ export type Effect =
   | { readonly type: "announce_iteration" }
   /** Send the message that starts the loop. */
   | { readonly type: "kickoff"; readonly playbook: boolean; readonly goal: string }
-  | { readonly type: "stop_dashboard" }
+  /** Close the dashboard server and take the widget and overlay down. */
   | { readonly type: "clear_ui" }
   /** Forget the experiments and delete the log. */
   | { readonly type: "clear_log"; readonly paused: boolean }
@@ -248,7 +248,6 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
         return event.playbook
           ? pauseRequested(state, event.busy, [notify("paused")])
           : stopRequested(state, event.busy, [
-              { type: "stop_dashboard" },
               { type: "clear_ui" },
               notify(event.busy ? "off_aborting" : "off"),
             ]);
@@ -417,7 +416,6 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     // An aborted run never drains its queue, so the skill is sent only once the abort has settled.
     const stopAndSettle = (): Transition =>
       stopRequested(state, busy, [
-        { type: "stop_dashboard" },
         { type: "clear_ui" },
         notify("finalized"),
         { type: "await_idle" },
