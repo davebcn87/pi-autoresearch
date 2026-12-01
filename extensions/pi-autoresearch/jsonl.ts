@@ -1,4 +1,5 @@
 import { parseTiming, type ExperimentTiming } from "./timing.ts";
+import type { ObjectiveDef } from "./pareto.ts";
 
 export type JsonlEntry = Record<string, unknown>;
 
@@ -8,6 +9,7 @@ export interface AutoresearchConfigEntry extends JsonlEntry {
   metricName?: string;
   metricUnit?: string;
   bestDirection?: "lower" | "higher";
+  objectives?: ObjectiveDef[];
 }
 
 export interface AutoresearchRunEntry extends JsonlEntry {
@@ -42,6 +44,7 @@ export interface ReconstructedJsonlState {
   metricName: string;
   metricUnit: string;
   bestDirection: "lower" | "higher";
+  objectives: ObjectiveDef[];
   currentSegment: number;
   results: ReconstructedRun[];
   secondaryMetrics: ReconstructedMetricDef[];
@@ -109,12 +112,27 @@ function asiFrom(value: unknown): Record<string, unknown> | undefined {
   return isObjectRecord(value) ? value : undefined;
 }
 
+function objectivesFrom(value: unknown): ObjectiveDef[] {
+  if (!Array.isArray(value)) return [];
+  const out: ObjectiveDef[] = [];
+  for (const item of value) {
+    if (!isObjectRecord(item) || typeof item.name !== "string" || !item.name.trim()) continue;
+    out.push({
+      name: item.name.trim(),
+      unit: typeof item.unit === "string" ? item.unit : "",
+      direction: item.direction === "higher" ? "higher" : "lower",
+    });
+  }
+  return out;
+}
+
 function reconstructedState(): ReconstructedJsonlState {
   return {
     name: null,
     metricName: DEFAULT_METRIC_NAME,
     metricUnit: DEFAULT_METRIC_UNIT,
     bestDirection: DEFAULT_DIRECTION,
+    objectives: [],
     currentSegment: 0,
     results: [],
     secondaryMetrics: [],
@@ -126,6 +144,7 @@ function updateConfig(state: ReconstructedJsonlState, entry: AutoresearchConfigE
   if (typeof entry.metricName === "string") state.metricName = entry.metricName;
   if (typeof entry.metricUnit === "string") state.metricUnit = entry.metricUnit;
   state.bestDirection = directionFrom(entry.bestDirection);
+  state.objectives = objectivesFrom(entry.objectives);
 }
 
 function nextSegment(state: ReconstructedJsonlState, segment: number): number {

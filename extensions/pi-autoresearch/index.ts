@@ -54,6 +54,14 @@ import {
 } from "./jsonl.ts";
 import { resolveSecondaryDirection, projectLog } from "./projection.ts";
 import {
+  classifyCandidate,
+  computeParetoFrontier,
+  findCrossoverPair,
+  frontierBranchName,
+  type CandidatePoint,
+  type ObjectiveDef,
+} from "./pareto.ts";
+import {
   DEFAULT_TIME_GOAL_SECONDS,
   selectExperimentTips,
   type SecondaryRegression,
@@ -120,6 +128,8 @@ interface ExperimentState {
   bestDirection: "lower" | "higher";
   metricName: string;
   metricUnit: string;
+  /** Optional multi-objective Pareto definitions (length >= 2 enables Pareto frontier mode) */
+  objectives: ObjectiveDef[];
   /** Definitions for secondary metrics (order preserved) */
   secondaryMetrics: MetricDef[];
   name: string | null;
@@ -310,6 +320,21 @@ const InitParams = Type.Object({
       description:
         'Whether "lower" or "higher" is better for the primary metric. Default: "lower".',
     })
+  ),
+  objectives: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Type.String({ description: "Metric name emitted on METRIC lines" }),
+        unit: Type.Optional(Type.String({ description: "Display unit (e.g. 'tok/s', 'ms', '')" })),
+        direction: StringEnum(["lower", "higher"] as const, {
+          description: 'Whether "lower" or "higher" is better for this objective',
+        }),
+      }),
+      {
+        description:
+          "Optional list of 2+ co-equal objectives for multi-objective Pareto frontier mode (manages autoresearch/frontier/run-<N> git branches).",
+      }
+    )
   ),
 });
 
@@ -753,6 +778,7 @@ function findBaselineSecondary(
 function cloneExperimentState(state: ExperimentState): ExperimentState {
   return {
     ...state,
+    objectives: (state.objectives ?? []).map((o) => ({ ...o })),
     results: state.results.map((result) => ({
       ...result,
       metrics: { ...result.metrics },
@@ -821,6 +847,7 @@ function createExperimentState(): ExperimentState {
     bestDirection: "lower",
     metricName: "metric",
     metricUnit: "",
+    objectives: [],
     secondaryMetrics: [],
     name: null,
     currentSegment: 0,
@@ -881,7 +908,8 @@ export function renderRecentSparkline(
   unit: string,
   th: Pick<Theme, "fg">,
   maxRuns: number = 24,
-  runOffset: number = 0
+  runOffset: number = 0,
+  frontierRuns?: ReadonlySet<number>
 ): string {
   if (runs.length === 0) return "";
   const start = Math.max(0, runs.length - maxRuns);
@@ -892,7 +920,8 @@ export function renderRecentSparkline(
     const runNum = runOffset + i + 1;
     if (r.status === "keep") {
       const val = Number.isFinite(r.metric) ? formatNum(r.metric, unit) : "•";
-      items.push(`${th.fg("dim", `#${runNum}`)} ${th.fg("success", val)}`);
+      const prefix = frontierRuns?.has(runNum) ? th.fg("warning", "★") : "";
+      items.push(`${prefix}${th.fg("dim", `#${runNum}`)} ${th.fg("success", val)}`);
     } else if (r.status === "discard") {
       items.push(th.fg("warning", "·"));
     } else {
@@ -900,6 +929,25 @@ export function renderRecentSparkline(
     }
   }
   return items.join(" ");
+}
+
+function buildParetoCandidates(
+  results: readonly ExperimentResult[],
+  segment: number,
+  primaryName: string,
+): CandidatePoint[] {
+  const out: CandidatePoint[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    if (r.segment !== segment || r.status !== "keep") continue;
+    out.push({
+      run: i + 1,
+      commit: r.commit,
+      description: r.description,
+      values: { [primaryName]: r.metric, ...(r.metrics ?? {}) },
+    });
+  }
+  return out;
 }
 
 function renderDashboardLines(
@@ -976,8 +1024,22 @@ function renderDashboardLines(
   );
 
 
-  // Progress: best primary metric with delta + run number
-  if (bestPrimary !== null) {
+  // Progress: Pareto frontier champions in multi-objective mode, else best primary metric
+  if (st.objectives.length > 1) {
+    const pf = computeParetoFrontier(buildParetoCandidates(st.results, st.currentSegment, st.metricName), st.objectives);
+    if (pf.frontier.length > 0) {
+      const champParts = st.objectives
+        .map((obj) => {
+          const ch = pf.champions[obj.name];
+          if (!ch) return "";
+          return `${th.fg("warning", th.bold(`★ ${obj.name}: ${formatNum(ch.values[obj.name], obj.unit ?? "")}`))}${th.fg("dim", ` #${ch.run}`)}`;
+        })
+        .filter(Boolean)
+        .join("  ");
+      const frontierLine = `  ${th.fg("muted", `Frontier (${pf.frontier.length}):`)} ${champParts}`;
+      lines.push(...wrapTextWithAnsi(frontierLine, Math.max(1, width)));
+    }
+  } else if (bestPrimary !== null) {
     let progressLine = `  ${th.fg("muted", "Progress:")} ${th.fg("warning", th.bold(`★ ${st.metricName}: ${formatNum(bestPrimary, st.metricUnit)}`))}${th.fg("dim", ` #${bestRunNum}`)}`;
 
     if (baseline !== null && baseline !== 0 && bestPrimary !== baseline) {
@@ -1650,6 +1712,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         state.metricName = reconstructed.metricName;
         state.metricUnit = reconstructed.metricUnit;
         state.bestDirection = reconstructed.bestDirection;
+        state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
         state.currentSegment = reconstructed.currentSegment;
         state.results = reconstructed.results.map((result) => ({
           ...result,
@@ -1810,7 +1873,15 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
           }
           const segRuns = currentResults(state.results, state.currentSegment);
           const runOffset = state.results.length - segRuns.length;
-          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24, runOffset);
+          const frontierRuns = state.objectives.length > 1
+            ? new Set(
+                computeParetoFrontier(
+                  buildParetoCandidates(state.results, state.currentSegment, state.metricName),
+                  state.objectives,
+                ).frontier.map((p) => p.run),
+              )
+            : undefined;
+          const spark = renderRecentSparkline(segRuns, state.metricUnit, theme, 24, runOffset, frontierRuns);
           if (spark) {
             const latest = segRuns[segRuns.length - 1];
             const latestIdx = state.results.length;
@@ -2023,9 +2094,19 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const isReinit = state.results.length > 0;
 
       state.name = params.name;
-      state.metricName = params.metric_name;
-      state.metricUnit = params.metric_unit ?? "";
-      if (params.direction === "lower" || params.direction === "higher") {
+      const normalizedObjectives: ObjectiveDef[] = Array.isArray(params.objectives) && params.objectives.length >= 2
+        ? params.objectives.map((o) => ({
+            name: o.name.trim(),
+            unit: o.unit ?? "",
+            direction: o.direction === "higher" ? "higher" : "lower",
+          }))
+        : [];
+      state.objectives = normalizedObjectives;
+      state.metricName = normalizedObjectives[0]?.name ?? params.metric_name;
+      state.metricUnit = normalizedObjectives[0]?.unit ?? (params.metric_unit ?? "");
+      if (normalizedObjectives[0]) {
+        state.bestDirection = normalizedObjectives[0].direction;
+      } else if (params.direction === "lower" || params.direction === "higher") {
         state.bestDirection = params.direction;
       }
       // Start a new segment — keep history for dashboard, but reset baseline tracking.
@@ -2034,7 +2115,11 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         state.currentSegment++;
       }
       state.bestMetric = null;
-      state.secondaryMetrics = [];
+      state.secondaryMetrics = normalizedObjectives.slice(1).map((o) => ({
+        name: o.name,
+        unit: o.unit ?? "",
+        direction: o.direction,
+      }));
       state.confidence = null;
 
       // Read config limits from config file (config always in ctx.cwd)
@@ -2045,13 +2130,17 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       try {
         const jsonlPath = autoresearchJsonlPath(workDir);
         ensureParentDir(jsonlPath);
-        const config = JSON.stringify({
+        const configObj: Record<string, unknown> = {
           type: "config",
           name: state.name,
           metricName: state.metricName,
           metricUnit: state.metricUnit,
           bestDirection: state.bestDirection,
-        });
+        };
+        if (state.objectives.length >= 2) {
+          configObj.objectives = state.objectives;
+        }
+        const config = JSON.stringify(configObj);
         if (fs.existsSync(jsonlPath)) {
           fs.appendFileSync(jsonlPath, config + "\n");
         } else {
@@ -2074,10 +2163,13 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const reinitNote = isReinit ? " (re-initialized — previous results archived, new baseline needed)" : "";
       const limitNote = state.maxExperiments !== null ? `\nMax iterations: ${state.maxExperiments} (from .auto/config.json)` : "";
       const workDirNote = workDir !== ctx.cwd ? `\nWorking directory: ${workDir}` : "";
+      const objectivesSummary = state.objectives.length >= 2
+        ? `\nPareto objectives (${state.objectives.length}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction})`).join(", ")}`
+        : `\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)`;
       return {
         content: [{
           type: "text",
-          text: `✅ Experiment initialized: "${state.name}"${reinitNote}\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)${limitNote}${workDirNote}\nConfig written to .auto/log.jsonl. Now run the baseline with run_experiment.`,
+          text: `✅ Experiment initialized: "${state.name}"${reinitNote}${objectivesSummary}${limitNote}${workDirNote}\nConfig written to .auto/log.jsonl. Now run the baseline with run_experiment.`,
         }],
         details: { state: cloneExperimentState(state) },
       };
@@ -2486,13 +2578,17 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       // Incompatible output gate: if the benchmark exited 0 (and checks did not fail)
-      // without emitting the required primary METRIC line, report the format error
-      // clearly and DO NOT log, commit, or revert yet.
-      if (benchmarkPassed && checksPass !== false && parsedPrimary === null) {
+      // without emitting the required METRIC lines (primary, or all Pareto objectives),
+      // report the format error clearly and DO NOT log or modify git.
+      const isParetoMode = state.objectives.length >= 2;
+      const missingObjectives = isParetoMode
+        ? state.objectives.filter((o) => !parsedMetricMap.has(o.name)).map((o) => o.name)
+        : (parsedPrimary === null ? [state.metricName] : []);
+      if (benchmarkPassed && checksPass !== false && missingObjectives.length > 0) {
         const foundKeys = parsedMetrics ? Object.keys(parsedMetrics) : [];
-        let errText = `❌ Incompatible benchmark output — command exited 0 in ${formatDuration(durationSeconds)} but did not emit "METRIC ${state.metricName}=<number>".\n`;
+        let errText = `❌ Incompatible benchmark output — command exited 0 in ${formatDuration(durationSeconds)} but did not emit required METRIC line(s): ${missingObjectives.map((k) => `"METRIC ${k}=<number>"`).join(", ")}.\n`;
         if (foundKeys.length > 0) {
-          errText += `Found METRIC keys: ${foundKeys.join(", ")} (expected "${state.metricName}").\n`;
+          errText += `Found METRIC keys: ${foundKeys.join(", ")}.\n`;
         }
         errText += `Not logged yet; working tree was NOT committed or reverted. Fix the benchmark output format and re-run run_experiment.\n`;
         errText += `${automaticStart}\nTIMING end run_experiment ${runEndedAt}\n`;
@@ -2531,16 +2627,34 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       // Determine status & metric automatically:
       // - Crash / timeout -> crash (metric 0)
       // - Checks failed / timeout -> checks_failed (parsed primary or 0)
-      // - Passing benchmark + passing/absent checks -> keep if first baseline, better than best, or tie with keep_on_tie; else discard
+      // - Pareto mode (2+ objectives): keep iff candidate is non-dominated on the frontier
+      // - Single-objective mode: keep if first baseline, better than best, or tie with keep_on_tie
       const prevBest = findBestMetric(state.results, state.currentSegment, state.bestDirection);
       let status: ExperimentResult["status"];
       let metric: number;
+      let paretoDominatedRuns: number[] = [];
+      let paretoDominatedBy: number[] = [];
       if (!benchmarkPassed) {
         status = "crash";
         metric = 0;
       } else if (checksPass === false) {
         status = "checks_failed";
         metric = parsedPrimary ?? 0;
+      } else if (isParetoMode) {
+        metric = parsedPrimary!;
+        const prevFrontier = computeParetoFrontier(
+          buildParetoCandidates(state.results, state.currentSegment, state.metricName),
+          state.objectives,
+        ).frontier;
+        const candidateValues: Record<string, number> = { [state.metricName]: metric, ...parsedSecondary };
+        const verdict = classifyCandidate(candidateValues, prevFrontier, state.objectives, params.keep_on_tie === true);
+        if (verdict.status === "keep") {
+          status = "keep";
+          paretoDominatedRuns = verdict.dominatedRuns;
+        } else {
+          status = "discard";
+          paretoDominatedBy = verdict.dominatedBy;
+        }
       } else {
         metric = parsedPrimary!;
         const improved = prevBest === null || isBetter(metric, prevBest, state.bestDirection);
@@ -2562,6 +2676,12 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         rawAsi.rollback_reason = timedOut ? `benchmark timeout (${formatDuration(durationSeconds)})` : `benchmark failed (exit ${exitCode})`;
       } else if (status === "checks_failed" && !rawAsi.rollback_reason) {
         rawAsi.rollback_reason = checksTimedOut ? `checks timeout (${formatDuration(checksDuration)})` : "checks.sh failed";
+      }
+      if (isParetoMode && status === "keep") {
+        rawAsi.frontier_branch = frontierBranchName(state.results.length + 1);
+        if (paretoDominatedRuns.length > 0) rawAsi.dominated_runs = paretoDominatedRuns;
+      } else if (isParetoMode && status === "discard" && paretoDominatedBy.length > 0) {
+        rawAsi.dominated_by = paretoDominatedBy;
       }
       const mergedASI = Object.keys(rawAsi).length > 0 ? (rawAsi as ASI) : undefined;
 
@@ -2666,6 +2786,23 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
               }
             } else {
               gitSummary += `\n⚠️ Git commit failed (exit ${gitResult.code}): ${gitOutput.slice(0, 200)}`;
+            }
+          }
+
+          // In Pareto mode, maintain convention-named frontier branches:
+          // create/update `autoresearch/frontier/run-<N>` at HEAD and prune strictly dominated branches.
+          if (isParetoMode) {
+            const branch = frontierBranchName(state.results.length);
+            const brRes = await pi.exec("git", ["branch", "-f", branch, "HEAD"], execOpts);
+            if (brRes.code === 0) {
+              gitSummary += `\n🌿 Frontier branch: ${branch}`;
+            }
+            for (const domRun of paretoDominatedRuns) {
+              const oldBranch = frontierBranchName(domRun);
+              await pi.exec("git", ["branch", "-D", oldBranch], execOpts).catch(() => {});
+            }
+            if (paretoDominatedRuns.length > 0) {
+              gitSummary += ` (pruned dominated: ${paretoDominatedRuns.map((n) => `#${n}`).join(", ")})`;
             }
           }
         } catch (e) {
@@ -2872,6 +3009,21 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       if (!rawAsi.hypothesis) missingParams.push("hypothesis");
       if (hadPriorRun && !prevLearning) missingParams.push("prev_learning");
 
+      const updatedPareto = isParetoMode
+        ? computeParetoFrontier(
+            buildParetoCandidates(state.results, state.currentSegment, state.metricName),
+            state.objectives,
+          )
+        : null;
+      const crossover = updatedPareto ? findCrossoverPair(updatedPareto) : null;
+
+      if (updatedPareto && updatedPareto.frontier.length > 0) {
+        const pts = updatedPareto.frontier
+          .map((p) => `#${p.run} (${frontierBranchName(p.run)})`)
+          .join(", ");
+        text += `\n🧬 Pareto frontier (${updatedPareto.frontier.length}): ${pts}`;
+      }
+
       const coachingTips = selectExperimentTips({
         status,
         segmentCount,
@@ -2889,6 +3041,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         fullOutputPath,
         checksLogPath,
         secondaryRegressions,
+        crossover,
         missingParams,
       });
       for (const tip of coachingTips) {

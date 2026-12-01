@@ -28,6 +28,12 @@ export interface ParetoFrontier {
   champions: Record<string, CandidatePoint>;
 }
 
+export const FRONTIER_BRANCH_PREFIX = "autoresearch/frontier/run-";
+
+export function frontierBranchName(run: number): string {
+  return `${FRONTIER_BRANCH_PREFIX}${run}`;
+}
+
 export interface CrossoverSuggestion {
   left: CandidatePoint;
   leftObjective: string;

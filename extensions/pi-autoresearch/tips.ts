@@ -6,6 +6,7 @@
  */
 
 import { AUTO_DIR } from "./paths.ts";
+import { frontierBranchName, type CrossoverSuggestion } from "./pareto.ts";
 
 export const DEFAULT_TIME_GOAL_SECONDS = 300; // 5 minutes
 export const REVERT_STREAK_THRESHOLD = 5;
@@ -32,6 +33,7 @@ export interface TipContext {
   fullOutputPath?: string;
   checksLogPath?: string;
   secondaryRegressions?: SecondaryRegression[];
+  crossover?: CrossoverSuggestion | null;
   missingParams?: string[];
 }
 
@@ -64,6 +66,15 @@ export function selectExperimentTips(ctx: TipContext): string[] {
   if (ctx.status === "keep" && ctx.hasPriorDiscards && !ctx.limitReached) {
     tips.push(
       "↻ New keep: if this discovery invalidates a prior discard's assumption, weigh a targeted retry (pass `revisits_run`); otherwise move on without reviving unchanged discards."
+    );
+  }
+
+  // 2b. Pareto frontier crossover suggestion (when 2+ distinct specialists exist)
+  if (ctx.crossover && !ctx.limitReached) {
+    const bA = frontierBranchName(ctx.crossover.left.run);
+    const bB = frontierBranchName(ctx.crossover.right.run);
+    tips.push(
+      `🧬 Pareto frontier specialists: #${ctx.crossover.left.run} (best ${ctx.crossover.leftObjective}, branch \`${bA}\`) & #${ctx.crossover.right.run} (best ${ctx.crossover.rightObjective}, branch \`${bB}\`) — run \`git diff ${bA}..${bB}\` to combine both wins.`
     );
   }
 

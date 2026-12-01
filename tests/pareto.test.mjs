@@ -1,11 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import autoresearchExtension from "../extensions/pi-autoresearch/index.ts";
 import {
   classifyCandidate,
   computeParetoFrontier,
   dominates,
   findCrossoverPair,
 } from "../extensions/pi-autoresearch/pareto.ts";
+
+const execFileAsync = promisify(execFile);
 
 const OBJECTIVES = [
   { name: "c1_tps", unit: "tok/s", direction: "higher" },
@@ -56,4 +64,124 @@ test("computeParetoFrontier retains complementary specialists, prunes dominated 
   // A unified crossover candidate that beats both #3 and #5 dominates the whole frontier!
   const unified = classifyCandidate({ c1_tps: 450, c4_tps: 840, ttft_ms: 80 }, pf.frontier, OBJECTIVES);
   assert.deepEqual(unified, { status: "keep", dominatedRuns: [3, 5] });
+});
+
+test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, crossover tips, and pruning", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-pareto-e2e-"));
+  const runGit = async (cmd, args, opts) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(cmd, args, { cwd: opts?.cwd ?? cwd });
+      return { code: 0, stdout, stderr };
+    } catch (e) {
+      return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+    }
+  };
+  const listFrontierBranches = async () => {
+    const res = await runGit("git", ["branch", "--list", "autoresearch/frontier/*", "--format=%(refname:short)"], { cwd });
+    return res.stdout.trim().split("\n").filter(Boolean).sort();
+  };
+
+  try {
+    await runGit("git", ["init", "-b", "main"], { cwd });
+    await runGit("git", ["config", "user.email", "test@example.com"], { cwd });
+    await runGit("git", ["config", "user.name", "Test"], { cwd });
+    await writeFile(join(cwd, "app.txt"), "v0\n");
+    await runGit("git", ["add", "-A"], { cwd });
+    await runGit("git", ["commit", "-m", "initial"], { cwd });
+
+    const tools = new Map();
+    const widgets = new Map();
+    const pi = {
+      registerTool(def) { tools.set(def.name, def); },
+      registerCommand() {},
+      registerShortcut() {},
+      on() {},
+      appendEntry() {},
+      sendUserMessage() {},
+      getActiveTools() { return [...tools.keys()]; },
+      setActiveTools() {},
+      exec: runGit,
+    };
+    autoresearchExtension(pi);
+    const ctx = {
+      cwd,
+      hasUI: true,
+      mode: "tui",
+      sessionManager: { getSessionId: () => "pareto-test", getSessionFile: () => null, getBranch: () => [], getEntries: () => [] },
+      ui: {
+        notify() {},
+        setStatus() {},
+        setWidget(name, w) { widgets.set(name, w); },
+      },
+    };
+
+    // Init 2-objective Pareto session
+    const initRes = await tools.get("init_experiment").execute("init", {
+      name: "GB300 Pareto",
+      metric_name: "c1_tps",
+      objectives: [
+        { name: "c1_tps", unit: "tok/s", direction: "higher" },
+        { name: "ttft_ms", unit: "ms", direction: "lower" },
+      ],
+    }, undefined, undefined, ctx);
+    assert.match(initRes.content[0].text, /Pareto objectives \(2\)/);
+
+    // Run 1: baseline -> frontier has run-1
+    await writeFile(join(cwd, "app.txt"), "baseline\n");
+    const r1 = await tools.get("run_experiment").execute("r1", {
+      command: "printf 'METRIC c1_tps=400\\nMETRIC ttft_ms=120\\n'",
+      description: "baseline",
+      hypothesis: "baseline",
+    }, undefined, undefined, ctx);
+    assert.equal(r1.details.experiment.status, "keep");
+    assert.deepEqual(await listFrontierBranches(), ["autoresearch/frontier/run-1"]);
+
+    // Run 2: specialist A (faster c1_tps, slightly slower ttft_ms) -> coexists with run-1 + crossover tip!
+    await writeFile(join(cwd, "app.txt"), "spec-a\n");
+    const r2 = await tools.get("run_experiment").execute("r2", {
+      command: "printf 'METRIC c1_tps=450\\nMETRIC ttft_ms=130\\n'",
+      description: "fast decode",
+      hypothesis: "cuda graph",
+    }, undefined, undefined, ctx);
+    assert.equal(r2.details.experiment.status, "keep");
+    assert.deepEqual(await listFrontierBranches(), [
+      "autoresearch/frontier/run-1",
+      "autoresearch/frontier/run-2",
+    ]);
+    assert.match(r2.content[0].text, /Pareto frontier specialists:.*run-2.*run-1|Pareto frontier specialists:.*run-1.*run-2/);
+    assert.match(r2.content[0].text, /git diff autoresearch\/frontier\/run-/);
+
+    // Verify compact TUI widget renders Frontier line + ★ markers in History
+    const widgetFactory = widgets.get("autoresearch");
+    const theme = { fg: (_c, s) => s, bold: (s) => s };
+    const widgetText = widgetFactory({ terminal: { columns: 120, rows: 30 } }, theme).render(120).join("\n");
+    assert.match(widgetText, /Frontier \(2\):/);
+    assert.match(widgetText, /★#2/);
+
+    // Run 3: dominated by run-1 on both -> discarded, branches untouched
+    await writeFile(join(cwd, "app.txt"), "dominated\n");
+    const r3 = await tools.get("run_experiment").execute("r3", {
+      command: "printf 'METRIC c1_tps=380\\nMETRIC ttft_ms=140\\n'",
+      description: "slower all around",
+      hypothesis: "bad tweak",
+    }, undefined, undefined, ctx);
+    assert.equal(r3.details.experiment.status, "discard");
+    assert.deepEqual(await listFrontierBranches(), [
+      "autoresearch/frontier/run-1",
+      "autoresearch/frontier/run-2",
+    ]);
+
+    // Run 4: unified crossover beats both run-1 and run-2 -> prunes BOTH dominated branches!
+    await writeFile(join(cwd, "app.txt"), "unified\n");
+    const r4 = await tools.get("run_experiment").execute("r4", {
+      command: "printf 'METRIC c1_tps=460\\nMETRIC ttft_ms=90\\n'",
+      description: "unified fast decode + fast prefill",
+      hypothesis: "combine #1 and #2",
+    }, undefined, undefined, ctx);
+    assert.equal(r4.details.experiment.status, "keep");
+    assert.deepEqual(await listFrontierBranches(), ["autoresearch/frontier/run-4"]);
+    assert.match(r4.content[0].text, /pruned dominated: #1, #2/);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
