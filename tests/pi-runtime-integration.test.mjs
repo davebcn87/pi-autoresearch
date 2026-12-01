@@ -55,7 +55,6 @@ test("Pi 1.7 resource loader loads pi-autoresearch cleanly with defaultActive: f
       "session_compact",
       "session_compact_failed",
       "before_agent_start",
-      "agent_start",
       "turn_end",
       "agent_end",
       "agent_before_settle",

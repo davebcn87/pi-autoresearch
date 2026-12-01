@@ -26,6 +26,8 @@ jobs:
             pnpm-lock.yaml
             site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      # TLC checks the loop's model and prints the table the tests hold the code to.
+      - run: pnpm model
       - run: pnpm test
       - run: pnpm --dir site install --frozen-lockfile --ignore-scripts
       - run: pnpm --dir site build

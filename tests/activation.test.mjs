@@ -698,7 +698,6 @@ test("Esc and exhausted native retries persist a pause without any restart messa
       await writeFile(join(cwd, ".auto/prompt.md"), "Optimize latency\n");
       const harness = createHarness({ cwd });
       await harness.handlers.get("session_start")({}, harness.ctx);
-      await harness.handlers.get("agent_start")({}, harness.ctx);
       await harness.tools.get("run_experiment").execute("run", { command: "printf 'METRIC runtime_ms=9\\n'", description: "measured" }, undefined, undefined, harness.ctx);
       await harness.handlers.get("agent_end")({}, harness.ctx);
       assert.equal(harness.customMessages.length, 0);
@@ -1218,7 +1217,6 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     await writeSameCwdLog(cwd);
     const harness = createHarness({ cwd });
     await harness.handlers.get("session_start")({}, harness.ctx);
-    await harness.handlers.get("agent_start")({}, harness.ctx);
 
     // Chat-only turn: no experiment logged -> no auto-resume.
     const chatSettle = await harness.handlers.get("agent_before_settle")(
@@ -1245,7 +1243,6 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     assert.match(harness.widgets.at(-1).widget.join("\n"), /autoresearch paused/);
     // Only an explicit resume re-enables the loop after cancellation.
     await harness.commands.get("autoresearch").handler("resume", harness.ctx);
-    await harness.handlers.get("agent_start")({}, harness.ctx);
     await harness.tools.get("run_experiment").execute("t2", {
       command: "printf 'METRIC runtime_ms=8\\n'",
       description: "even faster",
@@ -1263,7 +1260,6 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     assert.equal(harness.customMessages.length, 0);
 
     // When Pi already has runnable context (e.g., queued message / non-assistant tail), no hidden message is added.
-    await harness.handlers.get("agent_start")({}, harness.ctx);
     await harness.tools.get("run_experiment").execute("t3", {
       command: "printf 'METRIC runtime_ms=7\\n'",
       description: "faster still",
@@ -1317,7 +1313,6 @@ test("compactEvery triggers deterministic compaction draft with firstKeptEntryId
 
     const harness = createHarness({ cwd });
     await harness.handlers.get("session_start")({}, harness.ctx);
-    await harness.handlers.get("agent_start")({}, harness.ctx);
 
     // 1st experiment: below cadence -> no compaction draft.
     await harness.tools.get("run_experiment").execute("t1", {

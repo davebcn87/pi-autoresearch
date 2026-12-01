@@ -60,14 +60,7 @@ import {
 import { resolveAutoresearchShortcuts, SHORTCUT_ACTIONS } from "./shortcuts.ts";
 import { getAutoresearchArgumentCompletions, isHelpRequest, renderAutoresearchHelp } from "./commands.ts";
 import { sessionFilePath, sessionFileCandidates, ensureParentDir, AUTO_DIR } from "./paths.ts";
-import {
-  createLoopState,
-  isLoopActive,
-  transitionLoop,
-  type LoopEffect,
-  type LoopEvent,
-  type LoopState,
-} from "./loop-state.ts";
+import * as loop from "./loop.ts";
 
 // ---------------------------------------------------------------------------
 // Experiment output limits (sent to LLM — keep small to save context)
@@ -138,8 +131,8 @@ interface ExperimentState {
 
 export const DEFAULT_COMPACT_AT_PERCENT = 70;
 
-export const AUTORESUME_TURN_LIMIT = 200;
-export const CONSECUTIVE_FAILURE_OVERRIDE_LIMIT = 20;
+export const AUTORESUME_TURN_LIMIT = loop.LIMITS.resumes;
+export const CONSECUTIVE_FAILURE_OVERRIDE_LIMIT = loop.LIMITS.failureStreak;
 
 type AutoResumeGuardState = Pick<ExperimentState, "results" | "currentSegment">;
 type AutoResumeGuardRuntime = {
@@ -162,15 +155,19 @@ export function countConsecutiveDiscardOrCrashResults(state: AutoResumeGuardStat
   return count;
 }
 
+function stopCauseText(cause: loop.StopCause): string {
+  return cause.limit === "resumes"
+    ? `Autoresearch auto-resume limit reached (${cause.count} turns)`
+    : `Autoresearch auto-resume stopped — ${cause.count} consecutive discards/crashes`;
+}
+
 export function autoResumeStopReasonFor(runtime: AutoResumeGuardRuntime): string | null {
-  if (runtime.autoResumeTurns >= AUTORESUME_TURN_LIMIT) {
-    return `Autoresearch auto-resume limit reached (${AUTORESUME_TURN_LIMIT} turns)`;
-  }
-  const failures = countConsecutiveDiscardOrCrashResults(runtime.state);
-  if (failures > CONSECUTIVE_FAILURE_OVERRIDE_LIMIT) {
-    return `Autoresearch auto-resume stopped — ${failures} consecutive discards/crashes`;
-  }
-  return null;
+  const cause = loop.stopCause(
+    loop.LIMITS,
+    runtime.autoResumeTurns,
+    countConsecutiveDiscardOrCrashResults(runtime.state),
+  );
+  return cause ? stopCauseText(cause) : null;
 }
 
 interface RunDetails {
@@ -200,10 +197,21 @@ interface RunDetails {
   state?: ExperimentState;
 }
 
+interface RunningBenchmark {
+  readonly startedAt: number;
+  readonly command: string;
+}
+
 interface AutoresearchRuntime {
-  loop: LoopState;
+  /** The lifecycle machine's state: only `dispatch` writes it. */
+  loop: loop.State;
   state: ExperimentState;
+  /** Runs while the loop is on; a logged experiment laps it. */
   iterationStartedAt?: number;
+  /** The benchmark process in flight, for the spinner. */
+  benchmark: RunningBenchmark | null;
+  /** The loop asked Pi to abort the run in flight, and it has not settled yet. */
+  abortRequested: boolean;
 }
 
 const AUTORESEARCH_RESUME_MESSAGE = "pi-autoresearch.resume";
@@ -817,8 +825,10 @@ function refreshConfigLimits(cwd: string, state: ExperimentState): void {
 
 function createSessionRuntime(): AutoresearchRuntime {
   return {
-    loop: createLoopState(),
+    loop: loop.init(),
     state: createExperimentState(),
+    benchmark: null,
+    abortRequested: false,
   };
 }
 
@@ -1187,95 +1197,241 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     pi.registerTool({ ...tool, defaultActive: false });
   };
 
-  // Sync Pi's active tool loadout with the loop state machine's active flag.
+  // The experiment tools are declared to the model exactly while the loop is on.
   const syncGatedTools = (enabled: boolean): void => {
-    const activeTools = new Set(pi.getActiveTools()); // setActiveTools replaces the whole set
+    const current = pi.getActiveTools();
+    const activeTools = new Set(current); // setActiveTools replaces the whole set
     for (const tool of gatedToolNames) {
       enabled ? activeTools.add(tool) : activeTools.delete(tool);
     }
-    pi.setActiveTools([...activeTools]);
+    if (activeTools.size !== current.length || current.some((tool) => !activeTools.has(tool))) {
+      pi.setActiveTools([...activeTools]);
+    }
   };
 
   const isAutoresearchActive = (runtime: AutoresearchRuntime): boolean =>
-    isLoopActive(runtime.loop);
+    loop.isOn(runtime.loop);
 
-  const currentStopReason = (runtime: AutoresearchRuntime): string | null =>
-    autoResumeStopReasonFor({
-      autoResumeTurns: runtime.loop.autoResumeTurns,
-      state: runtime.state,
-    });
+  // -----------------------------------------------------------------------
+  // Facts for the machine, read where they live
+  // -----------------------------------------------------------------------
 
-  const recordAutoresearchActivation = (workDir: string, active: boolean, paused = false): void => {
+  const isBusy = (ctx: ExtensionContext): boolean => !ctx.isIdle();
+
+  // Pi does not say whether the run in flight is being aborted: its signal
+  // shows an Esc during a turn, and the loop remembers its own aborts.
+  const isAborting = (ctx: ExtensionContext): boolean =>
+    isBusy(ctx) && (getRuntime(ctx).abortRequested || ctx.signal?.aborted === true);
+
+  const failureStreakOf = (runtime: AutoresearchRuntime): number =>
+    countConsecutiveDiscardOrCrashResults(runtime.state);
+
+  const hasSessionLog = (ctx: ExtensionContext): boolean =>
+    fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)));
+
+  // Session files can appear after startup (the create skill writes them) and
+  // can be deleted to stop. Looked for before a run starts and when a turn completes.
+  const filesObserved = (ctx: ExtensionContext, atTurnEnd: boolean): loop.Event => {
+    const present = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
+    return { type: "files_observed", present, mode: present ? restoredMode(ctx, present) : "off", atTurnEnd };
+  };
+
+  // -----------------------------------------------------------------------
+  // perform: the one place the lifecycle touches the world
+  // -----------------------------------------------------------------------
+
+  const NOTICES: Record<loop.Notice, readonly [text: string, level: "info" | "error"]> = {
+    paused: ["Autoresearch paused — resume with '/autoresearch resume'; stop with finalize or delete .auto", "info"],
+    off: ["Autoresearch mode OFF", "info"],
+    off_aborting: ["Autoresearch mode OFF — aborting current run", "info"],
+    finalized: ["Autoresearch finalized — loop stopped", "info"],
+    loading_finalize: ["Loading autoresearch-finalize skill", "info"],
+    nothing_to_finalize: ["No logged experiments to finalize — use '/autoresearch <goal>' to start a session", "error"],
+    nothing_to_resume: ["No autoresearch session to resume — start with '/autoresearch <goal>'", "info"],
+    already_active: ["Autoresearch already active — use '/autoresearch pause' to pause or finalize to stop", "info"],
+    started_with_playbook: ["Autoresearch mode ON — rules loaded from .auto/prompt.md", "info"],
+    started_with_create_skill: ["Autoresearch mode ON — no .auto/prompt.md found, loading autoresearch-create skill", "info"],
+    create_skill_started: ["Autoresearch mode ON — create skill activated experiment tools", "info"],
+    recovered: ["Autoresearch mode ON — recovered from session files", "info"],
+  };
+
+  const recordMode = (ctx: ExtensionContext, mode: loop.Mode): void => {
     pi.appendEntry(AUTORESEARCH_ACTIVATION_ENTRY, {
       version: 1,
-      workDir: canonicalPath(workDir),
-      active,
-      paused,
+      workDir: canonicalPath(resolveWorkDir(ctx.cwd)),
+      active: mode === "on",
+      paused: mode === "paused",
     });
   };
 
-  const notifyAutoResumeLimitReached = (ctx: ExtensionContext, reason?: string | null): void => {
-    ctx.ui.notify(reason ?? `Autoresearch auto-resume limit reached`, "info");
+  const beforeHookSteer = (ctx: ExtensionContext): Promise<string | null> => {
+    const workDir = resolveWorkDir(ctx.cwd);
+    const state = getRuntime(ctx).state;
+    return fireHook({
+      event: "before",
+      cwd: workDir,
+      next_run: state.results.length + 1,
+      last_run: readLastRun(workDir),
+      session: buildSessionSnapshot(state),
+    });
   };
 
-  // Single state-machine dispatcher: updates runtime.loop, keeps gated tools
-  // in lockstep with active/inactive transitions, and executes non-boundary
-  // side effects while returning any boundary_continue effect to the caller.
-  const dispatchLoop = (
-    ctx: ExtensionContext,
-    event: LoopEvent,
-    options?: { forceSyncTools?: boolean },
-  ): Extract<LoopEffect, { type: "boundary_continue" }> | null => {
-    const runtime = getRuntime(ctx);
-    const wasActive = isLoopActive(runtime.loop);
-    if (event.type === "pause" || event.type === "deactivate" || event.type === "session_restored") {
-      runtime.iterationStartedAt = undefined;
-    }
-    const { state: nextLoop, effects } = transitionLoop(runtime.loop, event);
-    runtime.loop = nextLoop;
-    // Automatic safety/iteration limits must not leave a playbook-backed loop
-    // silently inactive. Persist the same visible pause as a user pause.
-    const limited = (event.type === "experiment_logged" && event.limitReached) || effects.some((effect) => effect.type === "notify_stop");
-    if (limited && hasAutoresearchRules(ctx)) {
-      runtime.loop = { ...nextLoop, phase: "paused", runningExperiment: null };
-    }
-    // Esc (including during boundary handlers), exhausted retries, and manual
-    // compaction latch a pause. Notifications must never schedule a new run.
-    const newlyPaused = wasActive && runtime.loop.phase === "paused";
-    if (newlyPaused) {
-      runtime.iterationStartedAt = undefined;
-      // Explicit pause records its decision at the command boundary already.
-      if (event.type !== "pause") recordAutoresearchActivation(resolveWorkDir(ctx.cwd), false, true);
-    }
+  const announceIteration = async (ctx: ExtensionContext): Promise<void> => {
+    const steer = await beforeHookSteer(ctx);
+    if (steer) pi.sendUserMessage(steer, { deliverAs: "steer" });
+  };
 
-    const nowActive = isLoopActive(runtime.loop);
-    if (nowActive && runtime.iterationStartedAt === undefined) runtime.iterationStartedAt = Date.now();
-    if (options?.forceSyncTools || wasActive !== nowActive) {
-      syncGatedTools(nowActive);
-    }
+  // No .auto/prompt.md yet: load the create skill so the agent follows the
+  // setup guidelines. `/skill:<name>` is expanded to the full SKILL.md when
+  // sent with `expandPromptTemplates` (see sendWhenReady), and trailing args
+  // become the session goal. The message must START with `/skill:` for the
+  // expansion to trigger, so hook output is prepended only when prompt.md exists.
+  const kickoff = async (ctx: ExtensionContext, playbook: boolean, goal: string): Promise<void> => {
+    const message = playbook
+      ? ["Autoresearch mode active.", goal, BENCHMARK_GUARDRAIL].filter(Boolean).join(" ")
+      : ["/skill:autoresearch-create", goal, BENCHMARK_GUARDRAIL].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    const steer = await beforeHookSteer(ctx);
+    sendWhenReady(ctx, steer && playbook ? `${steer}\n\n${message}` : message);
+  };
 
-    let boundaryContinue: Extract<LoopEffect, { type: "boundary_continue" }> | null = null;
-    for (const effect of effects) {
-      switch (effect.type) {
-        case "abort":
-          ctx.abort();
-          break;
-        case "notify_stop":
-          notifyAutoResumeLimitReached(ctx, effect.reason);
-          break;
-        case "boundary_continue":
-          boundaryContinue = effect;
-          break;
+  const clearLog = (ctx: ExtensionContext, paused: boolean): void => {
+    const workDir = resolveWorkDir(ctx.cwd);
+    getRuntime(ctx).state = createExperimentState();
+    stopDashboardServer();
+    updateWidget(ctx);
+
+    const mode = paused ? "paused" : "OFF";
+    const deletedPaths: string[] = [];
+    for (const jsonlPath of Object.values(sessionFileCandidates(workDir, "log"))) {
+      if (!fs.existsSync(jsonlPath)) continue;
+      const shown = path.relative(workDir, jsonlPath) || path.basename(jsonlPath);
+      try {
+        fs.unlinkSync(jsonlPath);
+        deletedPaths.push(shown);
+      } catch (error) {
+        ctx.ui.notify(`Failed to delete ${shown}: ${error instanceof Error ? error.message : String(error)}`, "error");
+        return;
       }
     }
-    if (newlyPaused) updateWidget(ctx);
-    return boundaryContinue;
+    ctx.ui.notify(
+      deletedPaths.length > 0
+        ? `Deleted ${deletedPaths.join(", ")}. Autoresearch ${mode}`
+        : `No session log found. Autoresearch ${mode}`,
+      "info",
+    );
   };
+
+  type Reply = loop.Event | void;
+
+  const perform = (ctx: ExtensionContext, effect: loop.Effect): Reply | Promise<Reply> => {
+    switch (effect.type) {
+      case "abort":
+        getRuntime(ctx).abortRequested = isBusy(ctx);
+        ctx.abort();
+        return;
+      case "record":
+        recordMode(ctx, effect.mode);
+        return;
+      case "notify":
+        ctx.ui.notify(...NOTICES[effect.message]);
+        return;
+      case "notify_stopped":
+        ctx.ui.notify(stopCauseText(effect), "info");
+        return;
+      case "continue":
+      case "repair_turn":
+        // Performed by the boundary handler: Pi takes them as its return value.
+        return;
+      case "reload_session":
+        reloadExperimentData(ctx);
+        return {
+          type: "session_reloaded",
+          aborting: isAborting(ctx),
+          failureStreak: failureStreakOf(getRuntime(ctx)),
+          atTurnEnd: effect.atTurnEnd,
+        };
+      case "announce_iteration":
+        return announceIteration(ctx);
+      case "kickoff":
+        return kickoff(ctx, effect.playbook, effect.goal);
+      case "clear_ui":
+        stopDashboardServer();
+        clearSessionUi(ctx);
+        return;
+      case "clear_log":
+        clearLog(ctx, effect.paused);
+        return;
+      case "await_idle":
+        return (ctx as ExtensionCommandContext).waitForIdle();
+      case "load_finalize_skill":
+        sendWhenReady(ctx, FINALIZE_KICKOFF);
+        return;
+    }
+  };
+
+  // -----------------------------------------------------------------------
+  // The loop: event → step → perform, replies fed straight back
+  // -----------------------------------------------------------------------
+
+  type Pending = void | Promise<void>;
+  const isPending = (value: unknown): value is Promise<unknown> =>
+    typeof (value as { then?: unknown } | null | undefined)?.then === "function";
+
+  type Widget = "paused" | "on" | "hidden";
+  const widgetOf = (state: loop.State): Widget =>
+    state.phase === "paused" ? "paused" : loop.isOn(state) ? "on" : "hidden";
+
+  // What follows from the state rather than from any one transition: the tool
+  // loadout, the iteration stopwatch and the widget.
+  const reconcile = (ctx: ExtensionContext, before: loop.State, event: loop.Event): void => {
+    const runtime = getRuntime(ctx);
+    const on = loop.isOn(runtime.loop);
+    if ((loop.isOn(before) && !on) || event.type === "session_restored") runtime.iterationStartedAt = undefined;
+    if (on && runtime.iterationStartedAt === undefined) runtime.iterationStartedAt = Date.now();
+    syncGatedTools(on);
+    if (widgetOf(before) !== widgetOf(runtime.loop)) updateWidget(ctx);
+  };
+
+  const performFrom = (
+    ctx: ExtensionContext,
+    effects: readonly loop.Effect[],
+    index: number,
+    performed: loop.Effect[],
+  ): Pending => {
+    for (let i = index; i < effects.length; i++) {
+      performed.push(effects[i]);
+      const reply = perform(ctx, effects[i]);
+      const answer = (answered: Reply): Pending => (answered ? feed(ctx, answered, performed) : undefined);
+      // Stay synchronous unless an effect really waits, so a handler's state
+      // and its effects are settled before anything else can run.
+      const pending = isPending(reply) ? reply.then(answer) : answer(reply);
+      if (isPending(pending)) return pending.then(() => performFrom(ctx, effects, i + 1, performed));
+    }
+  };
+
+  const feed = (ctx: ExtensionContext, event: loop.Event, performed: loop.Effect[]): Pending => {
+    const runtime = getRuntime(ctx);
+    const before = runtime.loop;
+    const [state, effects] = loop.step(before, event);
+    runtime.loop = state;
+    reconcile(ctx, before, event);
+    return performFrom(ctx, effects, 0, performed);
+  };
+
+  /** Hands the machine an event and performs what it asks for. Resolves to every effect performed. */
+  const dispatch = async (ctx: ExtensionContext, event: loop.Event): Promise<readonly loop.Effect[]> => {
+    const performed: loop.Effect[] = [];
+    const pending = feed(ctx, event, performed);
+    if (isPending(pending)) await pending;
+    return performed;
+  };
+
+  type ContinueEffect = Extract<loop.Effect, { type: "continue" }>;
 
   const buildBoundaryContinuation = (
     ctx: ExtensionContext,
     existingEntries: readonly SessionBoundaryDraft[],
-    effect: Extract<LoopEffect, { type: "boundary_continue" }>,
+    effect: ContinueEffect,
     canContinue = false,
     experimentTurnEntryId: string | null = null,
   ): { entries: SessionBoundaryDraft[]; continue: true } => {
@@ -1304,6 +1460,38 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       });
     }
     return { entries, continue: true };
+  };
+
+  const REPAIR_TURN_MESSAGE =
+    "Autoresearch mode is now active; init_experiment and run_experiment are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call init_experiment and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.";
+
+  // `continue` and `repair_turn` are performed here: Pi takes them as the
+  // return value of the boundary handler the event came from.
+  const boundaryResult = (
+    ctx: ExtensionContext,
+    boundary: { entries: readonly SessionBoundaryDraft[]; context?: { canContinue?: boolean }; messageEntryId?: string },
+    effects: readonly loop.Effect[],
+  ): { entries: SessionBoundaryDraft[]; continue: true } | undefined => {
+    const continuation = effects.find((effect): effect is ContinueEffect => effect.type === "continue");
+    if (continuation) {
+      return buildBoundaryContinuation(
+        ctx,
+        boundary.entries,
+        continuation,
+        boundary.context?.canContinue === true,
+        boundary.messageEntryId ?? null,
+      );
+    }
+    if (!effects.some((effect) => effect.type === "repair_turn")) return undefined;
+    return {
+      entries: [...boundary.entries, {
+        type: "custom_message" as const,
+        customType: AUTORESEARCH_ACTIVATION_ENTRY,
+        content: REPAIR_TURN_MESSAGE,
+        display: true,
+      }],
+      continue: true,
+    };
   };
 
   // Render old session history only; new continuations never append messages.
@@ -1418,7 +1606,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // State reconstruction
   // -----------------------------------------------------------------------
 
-  const reconstructState = (ctx: ExtensionContext) => {
+  const reloadExperimentData = (ctx: ExtensionContext): void => {
     const runtime = getRuntime(ctx);
     runtime.state = createExperimentState();
 
@@ -1485,22 +1673,24 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     // Read max experiments and optional compaction cadence from config file
     refreshConfigLimits(ctx.cwd, state);
 
-    // A playbook already establishes intent, even before the first tool-managed
-    // log exists. Manual off and redirected-workingDir isolation still win.
-    const shouldActivate = shouldAutoActivateAutoresearch(
-      ctx.cwd,
-      workDir,
-      hasPersistedLog || hasAutoresearchRules(ctx),
-      recordedActivationDecision(ctx, workDir),
-    );
-    dispatchLoop(ctx, { type: "session_restored", active: shouldActivate }, { forceSyncTools: true });
+  };
+
+  // A playbook already establishes intent, even before the first tool-managed
+  // log exists. Manual off and redirected-workingDir isolation still win.
+  const restoredMode = (ctx: ExtensionContext, files: boolean): loop.Mode => {
+    const workDir = resolveWorkDir(ctx.cwd);
+    if (shouldAutoActivateAutoresearch(ctx.cwd, workDir, files, recordedActivationDecision(ctx, workDir))) return "on";
     const lastActivation = ctx.sessionManager.getBranch()
       .filter((entry): entry is CustomEntry => entry.type === "custom")
       .map(autoresearchActivationData)
       .filter((data) => data && samePath(data.workDir!, workDir)).at(-1);
-    if (!shouldActivate && lastActivation?.paused && (hasPersistedLog || hasAutoresearchRules(ctx))) dispatchLoop(ctx, { type: "pause" });
-    if (hasPersistedLog || hasAutoresearchRules(ctx)) sessionsWithFiles.add(getSessionKey(ctx));
+    return lastActivation?.paused && files ? "paused" : "off";
+  };
 
+  const restoreSession = async (ctx: ExtensionContext): Promise<void> => {
+    reloadExperimentData(ctx);
+    const files = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
+    await dispatch(ctx, { type: "session_restored", mode: restoredMode(ctx, files), files });
     updateWidget(ctx);
   };
 
@@ -1522,7 +1712,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }
 
     if (state.results.length === 0) {
-      if (!runtime.loop.runningExperiment) {
+      if (!runtime.benchmark) {
         ctx.ui.setWidget("autoresearch", [runtime.state.name
           ? `🔬 autoresearch: ${runtime.state.name} — awaiting first successful baseline`
           : "🔬 autoresearch active — initialize the experiment now with init_experiment"]);
@@ -1537,7 +1727,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
               theme.fg("accent", "🔬"),
               theme.fg("warning", " running…"),
               state.name ? theme.fg("dim", ` │ ${state.name}`) : "",
-              theme.fg("dim", ` │ ${runtime.loop.runningExperiment?.command ?? ""}`),
+              theme.fg("dim", ` │ ${runtime.benchmark?.command ?? ""}`),
               theme.fg("dim", " │ waiting for first logged result"),
             ],
             safeWidth
@@ -1587,64 +1777,23 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   const isCreateSkillRequest = (text: string): boolean =>
     /^\/(?:skill:)?autoresearch-create(?:\s|$)/.test(text.trim());
 
-  const activateFromCreateSkill = (ctx: ExtensionContext): void => {
-    const runtime = getRuntime(ctx);
-    if (isAutoresearchActive(runtime) || runtime.loop.phase === "stopping") return;
-    recordAutoresearchActivation(resolveWorkDir(ctx.cwd), true);
-    dispatchLoop(ctx, { type: "activate", inActiveRun: !ctx.isIdle(), resetTurns: true });
-    updateWidget(ctx);
-    ctx.ui.notify("Autoresearch mode ON — create skill activated experiment tools", "info");
-  };
-
-  // Session files can appear after startup (e.g. the create skill writes them).
-  // Reconcile at request/turn boundaries instead of waiting for /reload. Never
-  // revive a stopping loop, a manual off, or another session's redirected work.
-  const sessionsWithFiles = new Set<string>();
-  const recoverModeFromSessionFiles = (ctx: ExtensionContext): boolean => {
-    const runtime = getRuntime(ctx);
-    const workDir = resolveWorkDir(ctx.cwd);
-    const hasFiles = fs.existsSync(autoresearchJsonlPath(workDir)) || hasAutoresearchRules(ctx);
-    const key = getSessionKey(ctx);
-    if (hasFiles) sessionsWithFiles.add(key);
-    else if (sessionsWithFiles.delete(key)) {
-      // Deleting .auto is an explicit stop, including from a paused session.
-      dispatchLoop(ctx, { type: "deactivate", inActiveRun: false }, { forceSyncTools: true });
-      updateWidget(ctx);
-      return false;
-    }
-    if (runtime.loop.phase !== "inactive") return false;
-    if (!shouldAutoActivateAutoresearch(
-      ctx.cwd,
-      workDir,
-      fs.existsSync(autoresearchJsonlPath(workDir)) || hasAutoresearchRules(ctx),
-      recordedActivationDecision(ctx, workDir),
-    )) return false;
-    reconstructState(ctx);
-    dispatchLoop(ctx, { type: "activate", inActiveRun: !ctx.isIdle() });
-    recordAutoresearchActivation(workDir, true);
-    ctx.ui.notify("Autoresearch mode ON — recovered from session files", "info");
-    return true;
-  };
+  const isExpandedCreateSkill = (text: string): boolean =>
+    /^<skill\s+name=["']autoresearch-create["'](?:\s|>)/.test(text.trim());
 
   pi.on("input", async (event, ctx) => {
-    if (isCreateSkillRequest(event.text)) activateFromCreateSkill(ctx);
+    if (isCreateSkillRequest(event.text)) await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
   });
 
-  pi.on("session_start", async (_e, ctx) => reconstructState(ctx));
-  pi.on("session_tree", async (_e, ctx) => reconstructState(ctx));
+  pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
+  pi.on("session_tree", async (_e, ctx) => restoreSession(ctx));
   pi.on("session_before_switch", async () => {
     clearOverlay();
   });
   pi.on("session_shutdown", async (_e, ctx) => {
     clearSessionUi(ctx);
     runtimeStore.clear(getSessionKey(ctx));
-    sessionsWithFiles.delete(getSessionKey(ctx));
     ctx.ui.setStatus?.("autoresearch", undefined);
     stopDashboardServer();
-  });
-
-  pi.on("agent_start", async (_event, ctx) => {
-    dispatchLoop(ctx, { type: "agent_start" });
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
@@ -1652,18 +1801,16 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_compact", async (event, ctx) => {
-    const runtime = getRuntime(ctx);
-    dispatchLoop(ctx, {
+    await dispatch(ctx, {
       type: "session_compact",
       reason: event.reason,
       willRetry: event.willRetry,
-      isIdle: ctx.isIdle(),
-      stopReason: currentStopReason(runtime),
+      idle: !isBusy(ctx),
     });
   });
 
   pi.on("session_compact_failed", async (_event, ctx) => {
-    dispatchLoop(ctx, { type: "session_compact_failed" });
+    await dispatch(ctx, { type: "session_compact_failed" });
   });
 
   const isContextOverCompactionLimit = (ctx: ExtensionContext, state: ExperimentState): boolean => {
@@ -1684,35 +1831,21 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   };
 
   pi.on("turn_end", async (event, ctx) => {
-    const recovered = event.outcome === "completed" && recoverModeFromSessionFiles(ctx);
+    const observed = event.outcome === "completed" ? await dispatch(ctx, filesObserved(ctx, true)) : [];
     const runtime = getRuntime(ctx);
     refreshConfigLimits(ctx.cwd, runtime.state);
-    const cont = dispatchLoop(ctx, {
+    const ended = await dispatch(ctx, {
       type: "turn_end",
       outcome: event.outcome,
       compactEvery: runtime.state.compactEvery,
       contextOverLimit: isContextOverCompactionLimit(ctx, runtime.state),
-      stopReason: currentStopReason(runtime),
+      failureStreak: failureStreakOf(runtime),
+      playbook: hasAutoresearchRules(ctx),
     });
-    if (cont) return buildBoundaryContinuation(ctx, event.entries, cont, event.context?.canContinue === true, event.messageEntryId);
-    if (recovered && !currentStopReason(runtime)) {
-      // One repair turn, not a fake logged experiment. The normal chat-only
-      // guard remains in charge of every subsequent continuation.
-      return {
-        entries: [...event.entries, {
-          type: "custom_message" as const,
-          customType: "pi-autoresearch.activation",
-          content: "Autoresearch mode is now active; init_experiment and run_experiment are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call init_experiment and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.",
-          display: true,
-        }],
-        continue: true,
-      };
-    }
-    return undefined;
+    return boundaryResult(ctx, event, [...ended, ...observed]);
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
-    dispatchLoop(ctx, { type: "agent_end" });
+  pi.on("agent_end", async () => {
     if (overlayTui) overlayTui.requestRender();
   });
 
@@ -1721,16 +1854,18 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   pi.on("agent_before_settle", async (event, ctx) => {
     const runtime = getRuntime(ctx);
     refreshConfigLimits(ctx.cwd, runtime.state);
-    const cont = dispatchLoop(ctx, {
+    const effects = await dispatch(ctx, {
       type: "agent_before_settle",
       outcome: event.outcome,
-      stopReason: currentStopReason(runtime),
+      failureStreak: failureStreakOf(runtime),
+      playbook: hasAutoresearchRules(ctx),
     });
-    return cont ? buildBoundaryContinuation(ctx, event.entries, cont, event.context?.canContinue === true) : undefined;
+    return boundaryResult(ctx, { entries: event.entries, context: event.context }, effects);
   });
 
   pi.on("agent_settled", async (event, ctx) => {
-    dispatchLoop(ctx, { type: "agent_settled", aborted: event.aborted });
+    await dispatch(ctx, { type: "agent_settled", aborted: event.aborted });
+    getRuntime(ctx).abortRequested = false;
     if (overlayTui) overlayTui.requestRender();
   });
 
@@ -1738,11 +1873,14 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // forcing a full systemPrompt override — Pi diffs sections mid-conversation
   // so toggling checks/ideas or autoresearch mode preserves the prompt cache.
   pi.on("before_agent_start", async (event, ctx) => {
+    // A new run is starting, so no abort of an earlier one is still in flight.
+    getRuntime(ctx).abortRequested = false;
     // Also handle callers that already expanded the skill before delivery.
-    if (isCreateSkillRequest(event.prompt ?? "") || /^<skill\s+name=["']autoresearch-create["'](?:\s|>)/.test((event.prompt ?? "").trim())) {
-      activateFromCreateSkill(ctx);
+    const prompt = event.prompt ?? "";
+    if (isCreateSkillRequest(prompt) || isExpandedCreateSkill(prompt)) {
+      await dispatch(ctx, { type: "create_skill_invoked", aborting: isAborting(ctx) });
     }
-    recoverModeFromSessionFiles(ctx);
+    await dispatch(ctx, filesObserved(ctx, false));
     const runtime = getRuntime(ctx);
     const sections = event.systemPromptOptions?.sections;
 
@@ -1847,9 +1985,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       // Read config limits from config file (config always in ctx.cwd)
       refreshConfigLimits(ctx.cwd, state);
-      if (isReinit) {
-        dispatchLoop(ctx, { type: "segment_reset" });
-      }
 
       // Write config header to jsonl (append for re-init, create for first)
       const workDir = resolveWorkDir(ctx.cwd);
@@ -1879,21 +2014,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         };
       }
 
-      const wasInactive = !isAutoresearchActive(runtime);
-      recordAutoresearchActivation(workDir, true);
-      dispatchLoop(ctx, { type: "activate", inActiveRun: true }, { forceSyncTools: true });
       updateWidget(ctx);
-
-      if (wasInactive) {
-        const steer = await fireHook({
-          event: "before",
-          cwd: workDir,
-          next_run: state.results.length + 1,
-          last_run: readLastRun(workDir),
-          session: buildSessionSnapshot(state),
-        });
-        if (steer) pi.sendUserMessage(steer, { deliverAs: "steer" });
-      }
+      await dispatch(ctx, { type: "experiment_initialized", reinit: isReinit });
 
       const reinitNote = isReinit ? " (re-initialized — previous results archived, new baseline needed)" : "";
       const limitNote = state.maxExperiments !== null ? `\nMax iterations: ${state.maxExperiments} (from .auto/config.json)` : "";
@@ -2060,11 +2182,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         appendPrevLearningToLog(workDir, state.results.length, prevLearning);
       }
 
-      dispatchLoop(ctx, {
-        type: "experiment_started",
-        startedAt: Date.now(),
-        command,
-      });
+      runtime.benchmark = { startedAt: Date.now(), command };
       updateWidget(ctx);
       if (overlayTui) overlayTui.requestRender();
 
@@ -2239,7 +2357,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
         spans.push({ name: "run_experiment", startedAt: t0, endedAt: runEndedAt, source: "automatic" });
         runTiming = { ...summarizeTiming(spans), warnings: [...collector.warnings] };
         onUpdate?.({ content: [{ type: "text", text: `${automaticStart}\nTIMING end run_experiment ${runEndedAt}` }], details: { timing: runTiming } });
-        dispatchLoop(ctx, { type: "experiment_aborted" });
+        runtime.benchmark = null;
         updateWidget(ctx);
         if (overlayTui) overlayTui.requestRender();
       });
@@ -2276,13 +2394,6 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
       if (signal?.aborted) throw interruptedError();
       runTiming = { ...summarizeTiming(runTiming!.spans), warnings: [...collector.warnings] };
-
-      dispatchLoop(ctx, {
-        type: "experiment_finished",
-        durationSeconds,
-        benchmarkPassed,
-        checks: checksPass !== null ? { pass: checksPass, output: checksOutput, duration: checksDuration } : null,
-      });
 
       const passed = benchmarkPassed && (checksPass === null || checksPass);
 
@@ -2671,21 +2782,10 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       const limitReached = state.maxExperiments !== null && segmentCount >= state.maxExperiments;
       if (limitReached) {
         text += `\n\n🛑 Maximum experiments reached (${state.maxExperiments}). STOP the experiment loop now.`;
-        recordAutoresearchActivation(workDir, false);
-        dispatchLoop(ctx, { type: "experiment_logged", limitReached: true });
-      } else {
-        dispatchLoop(ctx, { type: "experiment_logged", limitReached: false });
-        if (isAutoresearchActive(runtime)) {
-          text += "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate.";
-          const beforeSteer = await fireHook({
-            event: "before",
-            cwd: workDir,
-            next_run: state.results.length + 1,
-            last_run: jsonlEntry,
-            session: buildSessionSnapshot(state),
-          });
-          if (beforeSteer) pi.sendUserMessage(beforeSteer, { deliverAs: "steer" });
-        }
+      }
+      await dispatch(ctx, { type: "experiment_logged", limitReached, playbook: hasAutoresearchRules(ctx) });
+      if (!limitReached && isAutoresearchActive(runtime)) {
+        text += "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate.";
       }
 
       text += `\n\n${llmTruncation.content}`;
@@ -2889,13 +2989,13 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
       spinnerInterval = setInterval(() => {
         spinnerFrame = (spinnerFrame + 1) % SPINNER.length;
-        if (runtime.loop.runningExperiment) tui.requestRender();
+        if (runtime.benchmark) tui.requestRender();
       }, 80);
 
       const buildOverlayContent = (renderWidth: number): string[] => {
         const content = renderDashboardLines(state, renderWidth, theme, 0);
-        if (runtime.loop.runningExperiment) {
-          const elapsed = formatElapsed(Date.now() - runtime.loop.runningExperiment.startedAt);
+        if (runtime.benchmark) {
+          const elapsed = formatElapsed(Date.now() - runtime.benchmark.startedAt);
           const frame = SPINNER[spinnerFrame % SPINNER.length];
           const nextIdx = state.results.length + 1;
           content.push(
@@ -3282,55 +3382,10 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // /autoresearch command — enter autoresearch mode
   // -----------------------------------------------------------------------
 
-  function stopAutoresearchLoop(ctx: ExtensionContext): void {
-    recordAutoresearchActivation(resolveWorkDir(ctx.cwd), false);
-    dispatchLoop(ctx, { type: "deactivate", inActiveRun: !ctx.isIdle() }, { forceSyncTools: true });
-    stopDashboardServer();
-    clearSessionUi(ctx);
-  }
-
-  function pauseAutoresearch(ctx: ExtensionContext): void {
-    recordAutoresearchActivation(resolveWorkDir(ctx.cwd), false, true);
-    dispatchLoop(ctx, { type: "pause", inActiveRun: !ctx.isIdle() }, { forceSyncTools: true });
-    updateWidget(ctx);
-    ctx.ui.notify("Autoresearch paused — resume with '/autoresearch resume'; stop with finalize or delete .auto", "info");
-  }
-
-  function turnAutoresearchOff(ctx: ExtensionContext): void {
-    if (hasAutoresearchRules(ctx)) {
-      pauseAutoresearch(ctx);
-      return;
-    }
-    const wasRunning = !ctx.isIdle();
-    stopAutoresearchLoop(ctx);
-    ctx.ui.notify(
-      wasRunning ? "Autoresearch mode OFF — aborting current run" : "Autoresearch mode OFF",
-      "info"
-    );
-  }
-
   const FINALIZE_KICKOFF = "/skill:autoresearch-finalize";
 
-  async function finalizeAutoresearch(ctx: ExtensionCommandContext): Promise<void> {
-    if (!hasLoggedExperiment(ctx.cwd) && hasAutoresearchRules(ctx)) {
-      await turnOffAndSettle(ctx);
-      return;
-    }
-    if (!hasLoggedExperiment(ctx.cwd)) {
-      ctx.ui.notify("No logged experiments to finalize — use '/autoresearch <goal>' to start a session", "error");
-      return;
-    }
-    if (isAutoresearchActive(getRuntime(ctx)) || getRuntime(ctx).loop.phase === "paused") await turnOffAndSettle(ctx);
-    ctx.ui.notify("Loading autoresearch-finalize skill", "info");
-    sendWhenReady(ctx, FINALIZE_KICKOFF);
-  }
-
-  // An aborted run never drains its queue, so a skill queued as a follow-up
-  // would be stranded there. Waiting out the abort lets it start a fresh turn.
-  async function turnOffAndSettle(ctx: ExtensionCommandContext): Promise<void> {
-    stopAutoresearchLoop(ctx);
-    ctx.ui.notify("Autoresearch finalized — loop stopped", "info");
-    await ctx.waitForIdle();
+  async function turnAutoresearchOff(ctx: ExtensionContext): Promise<void> {
+    await dispatch(ctx, { type: "off_requested", busy: isBusy(ctx), playbook: hasAutoresearchRules(ctx) });
   }
 
   pi.registerCommand("autoresearch", {
@@ -3347,17 +3402,22 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       if (command === "pause") {
-        pauseAutoresearch(ctx);
+        await dispatch(ctx, { type: "pause_requested", busy: isBusy(ctx) });
         return;
       }
 
       if (command === "off") {
-        turnAutoresearchOff(ctx);
+        await turnAutoresearchOff(ctx);
         return;
       }
 
       if (command === "finalize") {
-        await finalizeAutoresearch(ctx);
+        await dispatch(ctx, {
+          type: "finalize_requested",
+          busy: isBusy(ctx),
+          logged: hasLoggedExperiment(ctx.cwd),
+          playbook: hasAutoresearchRules(ctx),
+        });
         return;
       }
 
@@ -3372,83 +3432,20 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
 
       if (command === "clear") {
-        const workDir = resolveWorkDir(ctx.cwd);
-        const jsonlPaths = sessionFileCandidates(workDir, "log");
-        const paused = hasAutoresearchRules(ctx);
-        recordAutoresearchActivation(workDir, false, paused);
-        dispatchLoop(ctx, { type: paused ? "pause" : "deactivate", inActiveRun: !ctx.isIdle() }, { forceSyncTools: true });
-        runtime.state = createExperimentState();
-        stopDashboardServer();
-        updateWidget(ctx);
-
-        const deletedPaths: string[] = [];
-        for (const jsonlPath of Object.values(jsonlPaths)) {
-          if (!fs.existsSync(jsonlPath)) continue;
-          try {
-            fs.unlinkSync(jsonlPath);
-            deletedPaths.push(path.relative(workDir, jsonlPath) || path.basename(jsonlPath));
-          } catch (error) {
-            ctx.ui.notify(
-              `Failed to delete ${path.relative(workDir, jsonlPath) || path.basename(jsonlPath)}: ${error instanceof Error ? error.message : String(error)}`,
-              "error"
-            );
-            return;
-          }
-        }
-
-        if (deletedPaths.length > 0) {
-          ctx.ui.notify(`Deleted ${deletedPaths.join(", ")}. Autoresearch ${paused ? "paused" : "OFF"}`, "info");
-        } else {
-          ctx.ui.notify(`No session log found. Autoresearch ${paused ? "paused" : "OFF"}`, "info");
-        }
+        await dispatch(ctx, { type: "clear_requested", busy: isBusy(ctx), playbook: hasAutoresearchRules(ctx) });
         return;
       }
 
-      if (command === "resume" && !hasAutoresearchRules(ctx) && !fs.existsSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)))) {
-        ctx.ui.notify("No autoresearch session to resume — start with '/autoresearch <goal>'", "info");
-        return;
-      }
-
-      if (isAutoresearchActive(runtime)) {
-        ctx.ui.notify("Autoresearch already active — use '/autoresearch pause' to pause or finalize to stop", "info");
-        return;
-      }
-
-      const workDir = resolveWorkDir(ctx.cwd);
-      recordAutoresearchActivation(workDir, true);
-      dispatchLoop(ctx, { type: "activate", resetTurns: true }, { forceSyncTools: true });
-      updateWidget(ctx);
-      const rulesLoaded = hasAutoresearchRules(ctx);
-      const goalText = command === "resume" || command === "on" ? "" : trimmedArgs;
-      // No .auto/prompt.md yet — load the create skill so the agent follows the
-      // setup guidelines. `/skill:<name>` is expanded to the full SKILL.md when
-      // sent with `expandPromptTemplates` (see sendWhenReady), and trailing args
-      // are appended as the session goal. Must be sent as its own message that
-      // STARTS with `/skill:` so expansion triggers — don't prepend hook output.
-      const kickoff = rulesLoaded
-        ? ["Autoresearch mode active.", goalText, BENCHMARK_GUARDRAIL].filter(Boolean).join(" ")
-        : ["/skill:autoresearch-create", goalText, BENCHMARK_GUARDRAIL].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-
-      ctx.ui.notify(
-        rulesLoaded
-          ? "Autoresearch mode ON — rules loaded from .auto/prompt.md"
-          : "Autoresearch mode ON — no .auto/prompt.md found, loading autoresearch-create skill",
-        "info",
-      );
-
-      const state = runtime.state;
-      const activationSteer = await fireHook({
-        event: "before",
-        cwd: workDir,
-        next_run: state.results.length + 1,
-        last_run: readLastRun(workDir),
-        session: buildSessionSnapshot(state),
+      const playbook = hasAutoresearchRules(ctx);
+      const resume = command === "resume";
+      await dispatch(ctx, {
+        type: "start_requested",
+        aborting: isAborting(ctx),
+        resume,
+        resumable: playbook || hasSessionLog(ctx),
+        playbook,
+        goal: resume || command === "on" ? "" : trimmedArgs,
       });
-
-      // Prepend hook output only when prompt.md exists; otherwise the message
-      // must stay `/skill:...`-prefixed for command expansion.
-      const message = activationSteer && rulesLoaded ? `${activationSteer}\n\n${kickoff}` : kickoff;
-      sendWhenReady(ctx, message);
     },
   });
 }

@@ -205,13 +205,11 @@ test("context-window compaction triggers at default 70% and respects config over
     assert.equal(DEFAULT_COMPACT_AT_PERCENT, 70);
     const below = makeHarness({ cwd, contextTokens: 130_000, contextWindow: 200_000 });
     await below.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, below.ctx);
-    await below.handlers.get("agent_start")({}, below.ctx);
     await below.tools.get("run_experiment").execute("r0", { command: "printf 'METRIC tps=90\\n'", description: "below" }, undefined, undefined, below.ctx);
     assert.equal(await below.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, below.ctx), undefined);
 
     const h = makeHarness({ cwd, contextTokens: 144_000, contextWindow: 200_000 });
     await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
-    await h.handlers.get("agent_start")({}, h.ctx);
     await h.tools.get("run_experiment").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
 
     const turnEnd = await h.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, h.ctx);
@@ -323,7 +321,6 @@ test("compaction keeps the turn that logged the experiment and skips mid-iterati
       h.ctx,
     );
     await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
-    await h.handlers.get("agent_start")({}, h.ctx);
 
     await h.tools.get("run_experiment").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
     const experimentTurn = await turnEnd("entry-of-experiment-turn");
