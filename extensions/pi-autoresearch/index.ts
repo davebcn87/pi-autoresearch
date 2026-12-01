@@ -1784,37 +1784,62 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       return;
     }
 
-    // Full dashboard table rendered as widget
-    ctx.ui.setWidget("autoresearch", (tui, theme) => ({
+    // Compact 3–4 line Pi-native widget (cached by width); full run table lives in /autoresearch dashboard
+    ctx.ui.setWidget("autoresearch", (tui, theme) => {
+      let cachedWidth: number | undefined;
+      let cachedLines: string[] | undefined;
+
+      return {
         render(width: number): string[] {
           const safeWidth = Math.max(1, width || getTuiSize(tui).width);
+          if (cachedLines && cachedWidth === safeWidth) return cachedLines;
+
+          const hint = dashboardHintVariants().find((h) => h.length < safeWidth / 2) ?? "";
           const title = truncateDisplayText(
             `🔬 autoresearch${state.name ? `: ${state.name}` : ""}`,
-            Math.max(0, safeWidth - 5)
+            Math.max(0, safeWidth - 6 - (hint ? visibleWidth(hint) + 2 : 0))
           );
-          const fillLen = Math.max(0, safeWidth - 3 - 1 - visibleWidth(title) - 1);
-          const rows = safeWidth < 95 ? 4 : 6;
+          const hintPart = hint ? ` ${theme.fg("dim", hint)}` : "";
+          const fillLen = Math.max(
+            0,
+            safeWidth - 3 - 1 - visibleWidth(title) - 1 - (hint ? visibleWidth(hint) + 1 : 0)
+          );
 
-          return [
+          // Compact summary: header + Runs/timing + Progress + optional major secondary line (3–4 lines total)
+          const summaryLines = renderDashboardLines(
+            state,
+            safeWidth,
+            theme,
+            0,
+            dashboardHintVariants()
+          );
+          // Drop the Baseline line and full table from the persistent widget; keep Runs + Progress (+ major secondaries)
+          const compact: string[] = [
             truncateToWidth(
               theme.fg("borderMuted", "───") +
                 theme.fg("accent", ` ${title} `) +
-                theme.fg("borderMuted", "─".repeat(fillLen)),
+                theme.fg("borderMuted", "─".repeat(fillLen)) +
+                hintPart,
               safeWidth,
               "…",
               true
             ),
-            ...renderDashboardLines(
-              state,
-              safeWidth,
-              theme,
-              rows,
-              dashboardHintVariants()
-            ),
           ];
+          for (const line of summaryLines) {
+            if (line.includes("#") && line.includes("commit") && line.includes("status")) break;
+            compact.push(line);
+          }
+
+          cachedWidth = safeWidth;
+          cachedLines = compact;
+          return cachedLines;
         },
-        invalidate(): void {},
-      }));
+        invalidate(): void {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        },
+      };
+    });
   };
 
   // Skill commands expand after `input`. Enter mode before expansion so the
