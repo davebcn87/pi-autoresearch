@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-30
+
+### Added
+
+- **Single pure projection over `.auto/log.jsonl`** (`extensions/pi-autoresearch/projection.ts`): `projectLog()` derives baseline, first-baseline, best, secondary metric directions/deltas, status counts, and learnings from the durable log.
+- **Centralized, throttled tip system** (`extensions/pi-autoresearch/tips.ts`): `selectExperimentTips()` handles slow-run coaching (with configurable `experimentTimeGoalSeconds` in `.auto/config.json`, default 300s), secondary metric tradeoff FYI alerts on `keep` (`>= 5%` regression), situational discard-revisit nudges on `keep`, repeated crash/checks log pointers, `.auto/ideas.md` reminders after 2–4 non-keep runs, and safe revert + learning-capture guidance after 5+ non-keep runs.
+- **TLC-verified `ExperimentLifecycle.tla`** (`formal/ExperimentLifecycle.tla`, wired into `pnpm model`): exhaustively checks 4,737 distinct states across 8 safety invariants and 9 reachability witnesses for non-destructive git handling, `.auto/` durability, bounded temp logs, baseline monotonicity, and coaching-tip streaks.
+
+### Changed
+
+- **Non-destructive `run_experiment` with byte-0 full log teeing:** `keep` still auto-commits code and `.auto/` learnings; `discard`, `crash`, and `checks_failed` leave the working tree intact, commit `.auto/` learnings, stream full untruncated stdout/stderr to overwriting per-worktree temp logs (`last-run.log` / `last-checks.log`), and emit safe revert guidance when stuck.
+- **Compact Pi-native TUI widget & History strip:** persistent widget is cached per width (`invalidate()`), inlines loop timing onto the `Runs:` line, shows only major secondary changes (`>= 1%`), and renders a single-line newest-left `History:` strip (`#N <green value>` for keeps, faint orange/red `·` for non-keeps). Full table remains in `/autoresearch dashboard`.
+- **Cache-invariant system prompt section:** `before_agent_start` keeps `sections.autoresearch` static across turns instead of branching on `fs.existsSync` for `.auto/checks.sh` / `.auto/ideas.md`, preserving prompt-cache hits.
+
+### Fixed
+
+- **Secondary metric direction coloring:** `resolveSecondaryDirection()` supports explicit per-metric `direction` and infers higher-is-better vs lower-is-better from metric names/units (falling back to primary direction) instead of hardcoding lower-is-better.
+
+### Earlier Unreleased Changes Included
+
 ### Changed
 
 - **The loop's lifecycle is one pure state machine** (`extensions/pi-autoresearch/loop.ts`): `step(state, event)` returns the next state and the effects to perform, and `index.ts` performs them in one place. Decisions that used to live around `loop-state.ts` (pausing instead of stopping when a playbook exists, recording the mode, the `pause`/`off`/`clear`/`finalize`/start commands, recovering from session files) are now inside it.
