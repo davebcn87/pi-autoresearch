@@ -155,8 +155,8 @@ test("incompatible output on passing benchmark reports error without logging or 
     assert.equal(crash.details.logged, true);
     assert.equal(crash.details.experiment.status, "crash");
     assert.equal(crash.details.experiment.metric, 0);
-    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "edited-unlogged\n");
-    assert.match(crash.content[0].text, /NOT committed \(crash:/);
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v0\n");
+    assert.match(crash.content[0].text, /reverted to the last kept code \(crash\)/);
     assert.match(crash.content[0].text, /Full run log:/);
     assert.match(crash.content[0].text, /boom trace/);
     const logAfterCrash = (await readFile(join(cwd, ".auto/log.jsonl"), "utf8")).trim().split("\n");
@@ -271,7 +271,8 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     assert.equal(headMsgAfterKeep, "v1 improvement");
     assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
 
-    // 2. Discard: leave code intact (no destructive revert), zero git commits on code branch!
+    // 2. Discard: save the attempt (staged, unstaged and new files), return to the last kept code,
+    // zero git commits on the code branch.
     await writeFile(join(cwd, "app.txt"), "bad-code\n");
     await writeFile(join(cwd, "scratch.tmp"), "untracked\n");
     await runRealExec("git", ["add", "app.txt"], { cwd });
@@ -283,12 +284,22 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
       hypothesis: "bad idea",
     }, undefined, undefined, h.ctx);
     assert.equal(discRes.details.experiment.status, "discard");
-    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "bad-code\n");
-    assert.match(discRes.content[0].text, /NOT committed \(discard:/);
-    assert.doesNotMatch(discRes.content[0].text, /git checkout -- \./);
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v1\n");
+    assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
+    assert.match(discRes.content[0].text, /reverted to the last kept code \(discard\)/);
     assert.match(discRes.content[0].text, /Full run log:/);
     const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
     assert.equal(headMsgAfterDiscard, "v1 improvement");
+
+    // Nothing is lost: the command in the result brings the attempt's code back, and only its code.
+    const restore = /`(git cherry-pick -n [0-9a-f]{7})`/.exec(discRes.content[0].text)?.[1];
+    assert.ok(restore, "the discard names the command that restores the attempt");
+    const applied = await runRealExec("git", restore.split(" ").slice(1), { cwd });
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "bad-code\n");
+    assert.equal(await readFile(join(cwd, "scratch.tmp"), "utf8"), "untracked\n");
+    assert.equal(await readFile(join(cwd, ".auto/ideas.md"), "utf8"), "- learned why bad-code failed\n");
+    assert.equal((await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim(), "v1 improvement");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

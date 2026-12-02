@@ -8,7 +8,6 @@ test("selectExperimentTips stays silent for fast healthy runs", () => {
     segmentCount: 3,
     durationSeconds: 45,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
   });
   assert.deepEqual(tips, []);
@@ -21,7 +20,6 @@ test("selectExperimentTips throttles slow-run tip (1st and every 3rd) and respec
     durationSeconds: 360,
     slowRunCount: 1,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: false,
     longestPole: "build (4m 10s)",
   });
@@ -37,7 +35,6 @@ test("selectExperimentTips throttles slow-run tip (1st and every 3rd) and respec
     durationSeconds: 360,
     slowRunCount: 2,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
   });
   assert.deepEqual(second, []);
@@ -49,7 +46,6 @@ test("selectExperimentTips throttles slow-run tip (1st and every 3rd) and respec
     timeGoalSeconds: 600,
     slowRunCount: 3,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
   });
   assert.equal(third.length, 1);
@@ -62,7 +58,6 @@ test("selectExperimentTips emits situational discard-revisit tip only on keep wi
     segmentCount: 4,
     durationSeconds: 20,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
     hasPriorDiscards: true,
     limitReached: false,
@@ -75,7 +70,6 @@ test("selectExperimentTips emits situational discard-revisit tip only on keep wi
     segmentCount: 4,
     durationSeconds: 20,
     consecutiveNonKeep: 1,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
     hasPriorDiscards: true,
     limitReached: false,
@@ -89,7 +83,6 @@ test("selectExperimentTips flags secondary regressions >=5% on keep and repeated
     segmentCount: 4,
     durationSeconds: 20,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
     secondaryRegressions: [{ name: "ttft_ms", deltaPct: 18.4 }],
   });
@@ -102,7 +95,6 @@ test("selectExperimentTips flags secondary regressions >=5% on keep and repeated
     durationSeconds: 20,
     consecutiveNonKeep: 2,
     consecutiveCrashes: 2,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
     hasIdeas: true,
     fullOutputPath: "/tmp/last-run.log",
@@ -112,22 +104,20 @@ test("selectExperimentTips flags secondary regressions >=5% on keep and repeated
   assert.match(crashes[1], /reading `\.auto\/ideas\.md`/);
 });
 
-test("selectExperimentTips emits safe revert + learnings tip only at 5+ non-keep streak", () => {
+test("selectExperimentTips asks for learnings and a different approach only at 5+ non-keep streak", () => {
   const tips = selectExperimentTips({
     status: "discard",
     segmentCount: 6,
     durationSeconds: 30,
     consecutiveNonKeep: 5,
-    lastGoodSha: "deadbee",
     hasCustomTimingSpans: true,
   });
   assert.equal(tips.length, 1);
   assert.match(tips[0], /5 consecutive non-keep runs/);
   assert.match(tips[0], /\.auto\/ideas\.md/);
   assert.match(tips[0], /prev_learning/);
-  assert.match(tips[0], /deadbee/);
-  assert.match(tips[0], /git reset -q HEAD/);
-  assert.match(tips[0], /git checkout -- \./);
+  assert.match(tips[0], /structurally different/);
+  assert.doesNotMatch(tips[0], /git (reset|checkout|clean)/);
 });
 
 test("selectExperimentTips emits periodic anti-overfitting reminder every 10th run", () => {
@@ -136,7 +126,6 @@ test("selectExperimentTips emits periodic anti-overfitting reminder every 10th r
     segmentCount: 9,
     durationSeconds: 30,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
   });
   assert.deepEqual(run9, []);
@@ -146,7 +135,6 @@ test("selectExperimentTips emits periodic anti-overfitting reminder every 10th r
     segmentCount: 10,
     durationSeconds: 30,
     consecutiveNonKeep: 0,
-    lastGoodSha: "abc1234",
     hasCustomTimingSpans: true,
   });
   assert.equal(run10.length, 1);

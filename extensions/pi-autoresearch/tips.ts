@@ -5,11 +5,10 @@
  * each other, never spam on every run, and stay easy to test in isolation.
  */
 
-import { AUTO_DIR } from "./paths.ts";
 import { frontierBranchName, type CrossoverSuggestion } from "./pareto.ts";
 
 export const DEFAULT_TIME_GOAL_SECONDS = 300; // 5 minutes
-export const REVERT_STREAK_THRESHOLD = 5;
+export const LONG_STREAK_THRESHOLD = 5;
 
 export interface SecondaryRegression {
   name: string;
@@ -24,7 +23,6 @@ export interface TipContext {
   slowRunCount?: number;
   consecutiveNonKeep: number;
   consecutiveCrashes?: number;
-  lastGoodSha: string;
   hasCustomTimingSpans: boolean;
   hasIdeas?: boolean;
   hasPriorDiscards?: boolean;
@@ -35,10 +33,6 @@ export interface TipContext {
   secondaryRegressions?: SecondaryRegression[];
   crossover?: CrossoverSuggestion | null;
   missingParams?: string[];
-}
-
-export function buildSafeRevertCommand(autoDir: string = AUTO_DIR): string {
-  return `git reset -q HEAD -- . ':(exclude,glob)**/${autoDir}' ':(exclude,glob)**/${autoDir}/**' && git checkout -- . ':(exclude,glob)**/${autoDir}' ':(exclude,glob)**/${autoDir}/**' && git clean -fd -e '${autoDir}' -e '**/${autoDir}/**'`;
 }
 
 export function selectExperimentTips(ctx: TipContext): string[] {
@@ -94,23 +88,22 @@ export function selectExperimentTips(ctx: TipContext): string[] {
   }
 
   // 5. 2–4 consecutive non-keep runs -> consult or maintain .auto/ideas.md
-  if (ctx.consecutiveNonKeep >= 2 && ctx.consecutiveNonKeep < REVERT_STREAK_THRESHOLD) {
+  if (ctx.consecutiveNonKeep >= 2 && ctx.consecutiveNonKeep < LONG_STREAK_THRESHOLD) {
     if (ctx.hasIdeas) {
       tips.push(
-        `💡 ${ctx.consecutiveNonKeep} consecutive non-keep runs (uncommitted tree vs ${ctx.lastGoodSha}): consider reading \`.auto/ideas.md\` for fresh directions and pruning/updating it with what you just learned.`
+        `💡 ${ctx.consecutiveNonKeep} consecutive non-keep runs: consider reading \`.auto/ideas.md\` for fresh directions and pruning/updating it with what you just learned.`
       );
     } else {
       tips.push(
-        `💡 ${ctx.consecutiveNonKeep} consecutive non-keep runs (uncommitted tree vs ${ctx.lastGoodSha}): consider maintaining \`.auto/ideas.md\` with hypotheses and dead-ends so you don't repeat work.`
+        `💡 ${ctx.consecutiveNonKeep} consecutive non-keep runs: consider maintaining \`.auto/ideas.md\` with hypotheses and dead-ends so you don't repeat work.`
       );
     }
   }
 
-  // 6. 5+ consecutive non-keep runs -> capture learnings + safe revert command
-  if (ctx.consecutiveNonKeep >= REVERT_STREAK_THRESHOLD) {
-    const revertCmd = buildSafeRevertCommand();
+  // 6. 5+ consecutive non-keep runs -> capture learnings and change approach
+  if (ctx.consecutiveNonKeep >= LONG_STREAK_THRESHOLD) {
     tips.push(
-      `🧭 ${ctx.consecutiveNonKeep} consecutive non-keep runs: capture what you learned first (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`experiment_run\`), then consider resetting to last known good (${ctx.lastGoodSha}) with:\n   ${revertCmd}`
+      `🧭 ${ctx.consecutiveNonKeep} consecutive non-keep runs: capture what you learned (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`experiment_run\`), then try something structurally different. The tree is already on the last kept code.`
     );
   }
 

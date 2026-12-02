@@ -53,6 +53,7 @@ import {
   firstComparableBaseline,
 } from "./jsonl.ts";
 import { resolveSecondaryDirection, projectLog } from "./projection.ts";
+import { restoreLastKeptCode, SESSION_FILE_EXCLUDES } from "./attempts.ts";
 import {
   classifyCandidate,
   classifyGeoMeanCandidate,
@@ -2296,9 +2297,9 @@ function buildHistoryAnnotations(
     const extra =
       "## Autoresearch Mode (ACTIVE)" +
       "\nYou are in autoresearch mode. Optimize your metric(s) through an autonomous experiment loop." +
-      "\nCall experiment_init as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment_run for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. NEVER STOP until interrupted." +
+      "\nCall experiment_init as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment_run for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and on non-keep saves the attempt under a git ref and reverts to the last kept code, so every run starts clean. NEVER STOP until interrupted." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
-      `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed without committing.` +
+      `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed and revert like a discard.` +
       `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
       "\nSession files under `.auto/` are auto-excluded in `.git/info/exclude` so code branches stay pure and switching Pareto frontier branches never rewinds your Pi session log." +
       `\n${BENCHMARK_GUARDRAIL}` +
@@ -2503,7 +2504,7 @@ function buildHistoryAnnotations(
     executionMode: "sequential",
     label: "Run Experiment",
     description:
-      `Run an experiment, execute .auto/checks.sh when present, tee full output from byte 0 to an overwriting temp log, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed (using Pareto dominance when 2+ objectives are configured), record the run into Pi's session tree (+ gitignored .auto/log.jsonl mirror), and auto-commit clean code on keep (updating autoresearch/frontier/run-<N> branches in Pareto mode) while leaving the working tree intact on non-keep. Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB inline. Passing commands missing required METRIC lines report a format error without logging or modifying git.`,
+      `Run an experiment, execute .auto/checks.sh when present, tee full output from byte 0 to an overwriting temp log, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed (using Pareto dominance when 2+ objectives are configured), record the run into Pi's session tree (+ gitignored .auto/log.jsonl mirror), and auto-commit clean code on keep (updating autoresearch/frontier/run-<N> branches in Pareto mode) ; on non-keep it saves the attempt under a git ref and reverts to the last kept code ('git cherry-pick -n <sha>' from the result brings an attempt back). Output is truncated to last ${EXPERIMENT_MAX_LINES} lines or ${EXPERIMENT_MAX_BYTES / 1024}KB inline. Passing commands missing required METRIC lines report a format error without logging or modifying git.`,
     promptSnippet:
       "Run an experiment (description, optional hypothesis/command/prev_learning); logs to Pi session tree and commits clean code on keep",
     promptGuidelines: [
@@ -3058,14 +3059,8 @@ function buildHistoryAnnotations(
 
       const segmentCount = currentResults(state.results, state.currentSegment).length;
 
-      // Git: commit code on keep (excluding .auto/), leave code intact on non-keep
-      // with explicit revert guidance, and ALWAYS commit .auto/ learnings/history on every run.
-      const gitExcludes = [
-        `:(exclude,glob)**/${AUTO_DIR}`,
-        `:(exclude,glob)**/${AUTO_DIR}/**`,
-        `:(exclude,glob)**/autoresearch.*`,
-        `:(exclude,glob)**/autoresearch.*/**`,
-      ];
+      // Git: commit code on keep (excluding .auto/); save, then revert, code on non-keep.
+      const gitExcludes = SESSION_FILE_EXCLUDES;
       let gitSummary = "";
 
       if (status === "keep") {
@@ -3146,14 +3141,9 @@ function buildHistoryAnnotations(
 
       const segRuns = currentResults(state.results, state.currentSegment);
 
+      // Every non-keep ends on the last kept code, so the next run measures only its own change.
       if (status !== "keep") {
-        const reason =
-          status === "crash"
-            ? (timedOut ? "benchmark timed out" : `benchmark failed with exit code ${exitCode}`)
-            : status === "checks_failed"
-              ? (checksTimedOut ? ".auto/checks.sh timed out" : ".auto/checks.sh failed")
-              : (geoMeanDiscardReason || "did not improve over best");
-        gitSummary += `\n📝 Git: NOT committed (${status}: ${reason}) — working tree left intact.`;
+        gitSummary += await restoreLastKeptCode(pi.exec.bind(pi), workDir, state.results.length, status);
       }
 
       // Build concise, informative LLM response
@@ -3274,8 +3264,6 @@ function buildHistoryAnnotations(
         }
       }
 
-      const lastGoodRun = [...segRuns].reverse().find((r) => r.status === "keep");
-      const lastGoodSha = lastGoodRun?.commit || experiment.commit || "HEAD";
       const hasCustomTimingSpans = fullTiming.spans.some((s) => s.source !== "automatic");
       const longestPole = fullTiming.longestPole
         ? `${fullTiming.longestPole.name} (${formatDuration(fullTiming.longestPole.durationMs / 1000)})`
@@ -3319,7 +3307,6 @@ function buildHistoryAnnotations(
         slowRunCount,
         consecutiveNonKeep,
         consecutiveCrashes,
-        lastGoodSha,
         hasCustomTimingSpans,
         hasIdeas,
         hasPriorDiscards,
