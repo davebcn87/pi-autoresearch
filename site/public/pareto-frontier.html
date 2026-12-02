@@ -6,23 +6,23 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#070a08">
-<meta name="description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. pi-autoresearch 2.2 gives the loop a Pareto frontier of git branches.">
+<meta name="description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. pi-autoresearch v2.2 gives the loop a Pareto frontier of git branches.">
 <meta property="og:type" content="article">
-<meta property="og:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2">
-<meta property="og:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. 2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
+<meta property="og:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch v2.2">
+<meta property="og:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. v2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
 <meta property="og:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-pareto-frontier.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A terminal window reading PARETO FRONTIER in block letters, above the command pi install npm:pi-autoresearch.">
 <meta property="og:url" content="https://davebcn87.github.io/pi-autoresearch/pareto-frontier.html">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2">
-<meta name="twitter:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. 2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
+<meta name="twitter:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch v2.2">
+<meta name="twitter:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. v2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
 <meta name="twitter:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-pareto-frontier.png">
 <meta name="twitter:image:alt" content="A terminal window reading PARETO FRONTIER in block letters, above the command pi install npm:pi-autoresearch.">
 <link rel="canonical" href="https://davebcn87.github.io/pi-autoresearch/pareto-frontier.html">
 <link rel="icon" href="assets/og-image.webp">
-<title>Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2</title>
+<title>Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch v2.2</title>
 <style>
   :root {
     --canvas: #070a08;
@@ -438,7 +438,7 @@
     <nav class="nav" aria-label="Site">
       <a href="configuration.html">Docs</a>
       <a href="https://github.com/davebcn87/pi-autoresearch">GitHub</a>
-      <a class="nav-cta" href="#install">Get 2.2</a>
+      <a class="nav-cta" href="#install">Get v2.2</a>
     </nav>
   </div>
   <div class="read-progress" id="read-progress" aria-hidden="true"></div>
@@ -449,13 +449,13 @@
     <header>
       <p class="eyebrow hero-enter"><span class="live-dot" aria-hidden="true"></span>Release · v2.2.0</p>
       <h1 class="hero-enter">Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch</h1>
-      <p class="lede hero-enter">Because until now, autoresearch was greedy: one number judged every run, and every run built on the single best so far. GEPA showed that this is where a search like ours gets stuck, and that keeping every candidate that's best at something is the way out. 2.2 gives the loop that frontier. Tobi Lütke's inference engine, tuned with 2.2, now <a href="#measured">outruns vLLM at both of its goals</a>.</p>
+      <p class="lede hero-enter">Because until now, autoresearch was greedy: one number judged every run, and every run built on the single best so far. GEPA showed that this is where a search like ours gets stuck, and that keeping every candidate that's best at something is the way out. v2.2 gives the loop that frontier. An inference engine we tuned with v2.2 now <a href="#measured">outruns vLLM at both of its goals</a>.</p>
       <div class="hero-actions hero-enter">
         <button class="copy-pill" type="button" data-copy="pi install npm:pi-autoresearch" aria-label="Copy install command: pi install npm:pi-autoresearch">
           <span><span class="prompt">$ </span>pi install npm:pi-autoresearch</span>
           <span class="copy-badge" data-copy-label>Copy</span>
         </button>
-        <span class="hero-meta">Includes the 2.1 changes · runs on Pi 1.7</span>
+        <span class="hero-meta">Includes the v2.1 changes · runs on Pi 1.7</span>
       </div>
     </header>
 
@@ -464,7 +464,7 @@
       <div class="term-frame">
         <div class="term-chrome">
           <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span class="term-title">2.0 vs 2.2 — the same two runs</span>
+          <span class="term-title">v2.0 vs v2.2 — the same two runs</span>
           <span class="term-controls">
             <button class="term-btn" type="button" id="replay-rules">↻ Replay</button>
           </span>
@@ -476,7 +476,7 @@
 
     <!-- 2. The session that showed the problem -->
     <h2>What one number cost</h2>
-    <p>In one session before this release, <a href="https://x.com/tobi/status/2127894467030253948">Tobi ran 78 experiments</a> on that engine with one number in charge: tokens per second for a single request. The loop took it from 47.7 to 458.8, yet discarded the runs with the session's best time-to-first-token and best throughput under load because that single number dipped.</p>
+    <p>In one session before this release, <a href="https://x.com/tobi/status/2127894467030253948">we ran 78 experiments</a> on that engine with one number in charge: tokens per second for a single request. The loop took it from 47.7 to 458.8, yet discarded the runs with the session's best time-to-first-token and best throughput under load because that single number dipped.</p>
 
     <div class="bench-card reveal">
       <table class="bench-table">
@@ -527,8 +527,8 @@
     <h2>What GEPA showed</h2>
     <p><a href="https://arxiv.org/abs/2507.19457">GEPA</a> is a prompt optimizer that outperformed reinforcement learning with up to 35× fewer rollouts. It does three things: it reflects on full traces instead of a bare score, keeps a frontier of candidates instead of one winner, and merges candidates that are good at different things.</p>
     <p>Always improving the top candidate, the paper says, “often traps the optimizer in a local optimum”: it finds one strategy, keeps polishing it, and spends its budget without learning another. When the authors changed only that rule and picked from the frontier, the gain roughly doubled: +12.44 against +6.05 on their aggregate score.</p>
-    <p>Autoresearch always improved the top candidate. It already did the first of GEPA's three things, because the agent reads full logs and timings. 2.2 adds the other two, for code, where the paper also reports promising early results.</p>
-    <p>The two frontiers compare different things. GEPA's is over examples: it keeps every prompt that scores best on at least one. 2.2's is over goals: it keeps every commit that no other commit beats on all of them. The rest of GEPA is left out. Everything runs in one worktree without populations or minibatches, and the agent handles the merging.</p>
+    <p>Autoresearch always improved the top candidate. It already did the first of GEPA's three things, because the agent reads full logs and timings. v2.2 adds the other two, for code, where the paper also reports promising early results.</p>
+    <p>The two frontiers compare different things. GEPA's is over examples: it keeps every prompt that scores best on at least one. v2.2's is over goals: it keeps every commit that no other commit beats on all of them. The rest of GEPA is left out. Everything runs in one worktree without populations or minibatches, and the agent handles the merging.</p>
 
     <!-- 4. The frontier in the loop: branches and the cross -->
     <h2>In the loop, the frontier is made of branches</h2>
@@ -554,7 +554,7 @@
 
     <!-- 5. The default: one winner, judged on every goal -->
     <h2>By default, one balanced winner</h2>
-    <p>Unless you set the strategy to <code>pareto</code>, 2.2 keeps a single winner and judges it on all your goals at once. A run is kept only if it's better <strong>on balance</strong>: the geometric mean of every goal's change against your baseline. A loss on one goal must be paid for by a gain on another, and steep losses cost more than they look. Halve one goal and you need to double another just to break even.</p>
+    <p>Unless you set the strategy to <code>pareto</code>, v2.2 keeps a single winner and judges it on all your goals at once. A run is kept only if it's better <strong>on balance</strong>: the geometric mean of every goal's change against your baseline. A loss on one goal must be paid for by a gain on another, and steep losses cost more than they look. Halve one goal and you need to double another just to break even.</p>
     <p>Pi calls the best run on balance the <strong>knee</strong>, and it always sits on the frontier. Pick a run to see what comes back:</p>
 
     <div class="choice-lab reveal" id="pick-lab">
@@ -640,7 +640,7 @@
 
     <!-- 7. Where the first engine tuned with it stands -->
     <h2 id="measured">Both goals, measured against vLLM</h2>
-    <p>Tobi runs this release on a loop of his own: a Rust inference engine built for one NVIDIA DGX Station. Its instructions name two goals as equals, speed for a single request and throughput for many, and forbid trading away model quality for either. After tuning with 2.2, here's how it compares with vLLM on the same machine:</p>
+    <p>We run this release on a loop of our own: a Rust inference engine built for one NVIDIA DGX Station. Its instructions name two goals as equals, speed for a single request and throughput for many, and forbid trading away model quality for either. After tuning with v2.2, here's how it compares with vLLM on the same machine:</p>
 
     <div class="bench-card reveal">
       <table class="bench-table">
@@ -698,11 +698,11 @@
         </tbody>
       </table>
     </div>
-    <p class="bench-foot">Measured by Tobi on one NVIDIA DGX Station GB300 running DeepSeek-V4.1-Flash, with <code>ds serve</code> at commit <code>da59dae</code>; <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/README.md#measured-performance-ds-serve-vs-native-vllm-on-gb300">full table and method</a>. Four at once and accuracy come from a 200-question MMLU-Pro run; the other rows come from a Pi coding-agent benchmark on which both engines passed every grader test. This is his engine's result, not a controlled test of the release: other tools helped write it, and 2.2 is the loop it was tuned with.</p>
+    <p class="bench-foot">We measured this on one NVIDIA DGX Station GB300 running DeepSeek-V4.1-Flash, with <code>ds serve</code> at commit <code>da59dae</code>; <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/README.md#measured-performance-ds-serve-vs-native-vllm-on-gb300">full table and method</a>. Four at once and accuracy come from a 200-question MMLU-Pro run; the other rows come from a Pi coding-agent benchmark on which both engines passed every grader test. This is one engine's result, not a controlled test of the release: other tools helped write it, and v2.2 is the loop it was tuned with.</p>
     <p>Cold prefill still belongs to vLLM.</p>
 
-    <!-- 8. The rest of 2.1 and 2.2 -->
-    <h2>Also in 2.2</h2>
+    <!-- 8. The rest of v2.1 and v2.2 -->
+    <h2>Also in v2.2</h2>
     <p>Five smaller changes ship with it:</p>
     <ul class="checklist reveal">
       <li><b>Failed attempts are saved</b><span>Every discard, crash and failed check ends on the last kept code, so the next run measures only its own change. The attempt is saved under a git ref first, the result prints the <code>git cherry-pick</code> that brings it back, and the full output goes to a log file.</span></li>
@@ -714,15 +714,15 @@
 
     <!-- 9. Upgrade checklist -->
     <h2>Before you upgrade</h2>
-    <p>Three things change if you're coming from 2.0:</p>
+    <p>Three things change if you're coming from v2.0:</p>
     <ul class="checklist reveal">
       <li><b>Tools are renamed</b><span><code>init_experiment</code> and <code>run_experiment</code> are now <code>experiment_init</code> and <code>experiment_run</code>. Update any <code>.auto/prompt.md</code>, skill or hook that names them. The reserved <code>TIMING</code> span is <code>experiment_run</code> too.</span></li>
-      <li><b><code>.auto/</code> leaves git</b><span>It goes into <code>.git/info/exclude</code> and is no longer committed. Sessions started on 2.0 still load from <code>.auto/log.jsonl</code>.</span></li>
+      <li><b><code>.auto/</code> leaves git</b><span>It goes into <code>.git/info/exclude</code> and is no longer committed. Sessions started on v2.0 still load from <code>.auto/log.jsonl</code>.</span></li>
       <li><b>One <code>METRIC</code> per goal</b><span>With two or more goals, <code>.auto/measure.sh</code> must print every one. A higher-is-better goal at zero is rejected as a broken benchmark.</span></li>
     </ul>
 
     <!-- 10. Install + payoff -->
-    <h2 id="install">Try 2.2</h2>
+    <h2 id="install">Try v2.2</h2>
     <figure class="reveal">
       <div class="term-frame">
         <div class="term-chrome">
@@ -744,7 +744,7 @@
 
     <footer class="footer">
       <p class="eyebrow">Shipped in</p>
-      <p>pi-autoresearch 2.2.0 (runs on Pi 1.7), which includes the 2.1.0 changes. See the <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. It comes from Tobi Lütke's pull requests, <a href="https://github.com/davebcn87/pi-autoresearch/pull/112">#112</a> and <a href="https://github.com/davebcn87/pi-autoresearch/pull/113">#113</a>. The frontier and the cross are borrowed from <a href="https://arxiv.org/abs/2507.19457">GEPA</a> (Agrawal et al., ICLR 2026).</p>
+      <p>pi-autoresearch v2.2.0 (runs on Pi 1.7), which includes the v2.1.0 changes. See the <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. It comes from pull requests <a href="https://github.com/davebcn87/pi-autoresearch/pull/112">#112</a> and <a href="https://github.com/davebcn87/pi-autoresearch/pull/113">#113</a>. The frontier and the cross are borrowed from <a href="https://arxiv.org/abs/2507.19457">GEPA</a> (Agrawal et al., ICLR 2026).</p>
     </footer>
   </article>
 </main>

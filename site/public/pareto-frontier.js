@@ -161,7 +161,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // The same two runs, judged by one number (2.0) and by both (2.2)
+  // The same two runs, judged by one number (v2.0) and by both (v2.2)
   // ---------------------------------------------------------------------------
 
   const RIVAL_RUNS = [
@@ -180,7 +180,7 @@
       both: { verdict: 'discard', note: '-28.2% on balance' },
     },
   ];
-  // 2.0 rules on both runs first, then 2.2 does: the reader sees the old calls before the new ones.
+  // v2.0 rules on both runs first, then v2.2 does: the reader sees the old calls before the new ones.
   const RULING_ORDER = [[0, 'oneNumber'], [1, 'oneNumber'], [0, 'both'], [1, 'both']];
   const MORAL_STEP = RULING_ORDER.length + 1;
   const RULING_BEATS_MS = [0, 500, 1150, 1800, 2450, 3100];
@@ -233,7 +233,7 @@
   }
 
   function wideRules() {
-    const heading = `${' '.repeat(RUN_COLUMN)}${dim('2.0 · one number'.padEnd(ONE_NUMBER_COLUMN))}${green(bold('2.2 · both'))}`;
+    const heading = `${' '.repeat(RUN_COLUMN)}${dim('v2.0 · one number'.padEnd(ONE_NUMBER_COLUMN))}${green(bold('v2.2 · both'))}`;
     const rule = ` ${dim('─'.repeat(WIDE_COLS - 2))}`;
     return [heading, rule, ...RIVAL_RUNS.flatMap(wideRunRows), moralLine(' ')];
   }
@@ -248,8 +248,8 @@
     return [
       `${bright(run.name)}  ${metricCell('solo_tps', run.solo)}`,
       `${' '.repeat(7)}${metricCell('crowd_tps', run.crowd)}`,
-      compactRuling(dim('2.0'), runIndex, 'oneNumber'),
-      compactRuling(green(bold('2.2')), runIndex, 'both'),
+      compactRuling(dim('v2.0'), runIndex, 'oneNumber'),
+      compactRuling(green(bold('v2.2')), runIndex, 'both'),
       '',
     ];
   }
