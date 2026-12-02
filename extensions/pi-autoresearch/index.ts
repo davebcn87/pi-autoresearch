@@ -661,6 +661,48 @@ function writeConfigPatch(cwd: string, patch: Partial<AutoresearchConfig>): Auto
   return next;
 }
 
+/**
+ * The config entry for the session tree: the metric definition plus every live setting,
+ * so `/tree` and `/fork` can put back the settings that were in force at that point.
+ */
+function configEntryPayload(state: ExperimentState, cwd: string, startsNewBaseline: boolean): Record<string, unknown> {
+  const file = readConfig(cwd);
+  const payload: Record<string, unknown> = {
+    name: state.name,
+    metricName: state.metricName,
+    metricUnit: state.metricUnit,
+    bestDirection: state.bestDirection,
+    selectionStrategy: state.selectionStrategy,
+    maxRegressionPercent: state.maxRegressionPercent,
+    maxIterations: state.maxExperiments,
+    experimentTimeGoalSeconds: readExperimentTimeGoalSeconds(cwd),
+  };
+  if (state.objectives.length >= 2 || !startsNewBaseline) payload.objectives = state.objectives;
+  if (file.objectiveWeights) payload.objectiveWeights = file.objectiveWeights;
+  if (file.objectiveDirections) payload.objectiveDirections = file.objectiveDirections;
+  if (!startsNewBaseline) payload.resetBaseline = false;
+  return payload;
+}
+
+/**
+ * Put the settings recorded in the log back into `.auto/config.json`, the working copy every run reads.
+ * `maxIterations` stays out: it is a spending cap users set by hand in the file, and rewinding must not lift it.
+ */
+function restoreSettingsFile(cwd: string, recorded: ReturnType<typeof reconstructJsonlState>): void {
+  if (recorded.selectionStrategy === undefined) return;
+  try {
+    writeConfigPatch(cwd, {
+      selectionStrategy: recorded.selectionStrategy,
+      maxRegressionPercent: recorded.maxRegressionPercent,
+      experimentTimeGoalSeconds: recorded.experimentTimeGoalSeconds,
+      objectiveWeights: recorded.objectiveWeights,
+      objectiveDirections: recorded.objectiveDirections,
+    });
+  } catch {
+    // best-effort: the file keeps its current settings
+  }
+}
+
 /** Read the config file (.auto/config.json, legacy autoresearch.config.json) from the given directory (always ctx.cwd) */
 function readConfig(cwd: string): AutoresearchConfig {
   try {
@@ -1913,11 +1955,25 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }
   };
 
+  /** Record the settings now in force, without starting a new baseline, in the session tree and its mirror. */
+  const recordSettings = (ctx: ExtensionContext): void => {
+    if (!hasSessionLog(ctx)) return;
+    const state = getRuntime(ctx).state;
+    refreshConfigLimits(ctx.cwd, state);
+    const payload = configEntryPayload(state, ctx.cwd, false);
+    pi.appendEntry(CONFIG_ENTRY_TYPE, payload);
+    try {
+      fs.appendFileSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)), JSON.stringify({ type: "config", ...payload }) + "\n");
+    } catch {
+      // best-effort mirror
+    }
+  };
+
   // -----------------------------------------------------------------------
   // State reconstruction
   // -----------------------------------------------------------------------
 
-  const reloadExperimentData = (ctx: ExtensionContext): void => {
+  const reloadExperimentData = (ctx: ExtensionContext, settingsFromLog = false): void => {
     const runtime = getRuntime(ctx);
     runtime.state = createExperimentState();
 
@@ -1935,6 +1991,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }>;
     let loadedFromSessionOrJsonl = false;
     const applyReconstructed = (reconstructed: ReturnType<typeof reconstructJsonlState>) => {
+      if (settingsFromLog) restoreSettingsFile(ctx.cwd, reconstructed);
       state.name = reconstructed.name;
       state.metricName = reconstructed.metricName;
       state.metricUnit = reconstructed.metricUnit;
@@ -2018,8 +2075,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     return lastActivation?.paused && files ? "paused" : "off";
   };
 
-  const restoreSession = async (ctx: ExtensionContext): Promise<void> => {
-    reloadExperimentData(ctx);
+  const restoreSession = async (ctx: ExtensionContext, settingsFromLog = false): Promise<void> => {
+    reloadExperimentData(ctx, settingsFromLog);
     const files = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
     await dispatch(ctx, { type: "session_restored", mode: restoredMode(ctx, files), files });
     updateWidget(ctx);
@@ -2219,8 +2276,10 @@ function buildHistoryAnnotations(
     }
   });
 
-  pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
-  pi.on("session_tree", async (_e, ctx) => restoreSession(ctx));
+  // Moving within the tree (or forking from it) takes the settings recorded at that point.
+  // A plain start keeps `.auto/config.json` as it is, so edits made by hand survive.
+  pi.on("session_start", async (e, ctx) => restoreSession(ctx, e?.reason === "fork"));
+  pi.on("session_tree", async (_e, ctx) => restoreSession(ctx, true));
   pi.on("session_before_switch", async () => {
     clearOverlay();
   });
@@ -2516,15 +2575,7 @@ function buildHistoryAnnotations(
 
         refreshConfigLimits(ctx.cwd, state);
 
-        const configPayload: Record<string, unknown> = {
-          name: state.name,
-          metricName: state.metricName,
-          metricUnit: state.metricUnit,
-          bestDirection: state.bestDirection,
-        };
-        if (state.objectives.length >= 2) {
-          configPayload.objectives = state.objectives;
-        }
+        const configPayload = configEntryPayload(state, ctx.cwd, isReinit || state.results.length === 0);
         pi.appendEntry(CONFIG_ENTRY_TYPE, configPayload);
         try {
           ensureParentDir(jsonlPath);
@@ -2545,6 +2596,7 @@ function buildHistoryAnnotations(
           };
         }
       } else {
+        if (Object.keys(cfgPatch).length > 0) recordSettings(ctx);
         // Recompute baseline & confidence after ignore/unignore or config-only patch
         state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
         state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
@@ -3884,8 +3936,10 @@ function buildHistoryAnnotations(
     let floorPct: number | null = state.maxRegressionPercent;
     let timeGoalSecs: number = readExperimentTimeGoalSeconds(ctx.cwd);
     let selected = 0;
+    let settingsChanged = false;
 
     const persistLive = () => {
+      settingsChanged = true;
       const objectiveWeights: Record<string, number> = {};
       const objectiveDirections: Record<string, "lower" | "higher"> = {};
       for (const m of metrics) {
@@ -4015,6 +4069,8 @@ function buildHistoryAnnotations(
         },
       }
     );
+    // One entry per visit to the screen, however many values were stepped through.
+    if (settingsChanged) recordSettings(ctx);
   }
 
   // -----------------------------------------------------------------------

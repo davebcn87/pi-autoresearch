@@ -14,6 +14,8 @@ export interface AutoresearchConfigEntry extends JsonlEntry {
   maxRegressionPercent?: number | null;
   maxIterations?: number | null;
   experimentTimeGoalSeconds?: number;
+  objectiveWeights?: Record<string, number>;
+  objectiveDirections?: Record<string, "lower" | "higher">;
   resetBaseline?: boolean;
 }
 
@@ -56,6 +58,8 @@ export interface ReconstructedJsonlState {
   maxRegressionPercent?: number | null;
   maxIterations?: number | null;
   experimentTimeGoalSeconds?: number;
+  objectiveWeights?: Record<string, number>;
+  objectiveDirections?: Record<string, "lower" | "higher">;
   currentSegment: number;
   results: ReconstructedRun[];
   secondaryMetrics: ReconstructedMetricDef[];
@@ -150,6 +154,20 @@ function reconstructedState(): ReconstructedJsonlState {
   };
 }
 
+function recordEntries(value: unknown): Array<[string, unknown]> {
+  return value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+}
+
+function weightsFrom(value: unknown): Record<string, number> | undefined {
+  const weights = recordEntries(value).filter(([, w]) => typeof w === "number" && Number.isFinite(w));
+  return weights.length > 0 ? (Object.fromEntries(weights) as Record<string, number>) : undefined;
+}
+
+function directionsFrom(value: unknown): Record<string, "lower" | "higher"> | undefined {
+  const directions = recordEntries(value).filter(([, d]) => d === "lower" || d === "higher");
+  return directions.length > 0 ? (Object.fromEntries(directions) as Record<string, "lower" | "higher">) : undefined;
+}
+
 function updateConfig(state: ReconstructedJsonlState, entry: AutoresearchConfigEntry): void {
   if (typeof entry.name === "string") state.name = entry.name;
   if (typeof entry.metricName === "string") state.metricName = entry.metricName;
@@ -162,6 +180,9 @@ function updateConfig(state: ReconstructedJsonlState, entry: AutoresearchConfigE
   }
   if (entry.selectionStrategy === "geomean" || entry.selectionStrategy === "pareto") {
     state.selectionStrategy = entry.selectionStrategy;
+    // An entry that names the strategy is a full settings snapshot: absent weights mean none were set.
+    state.objectiveWeights = weightsFrom(entry.objectiveWeights);
+    state.objectiveDirections = directionsFrom(entry.objectiveDirections);
   }
   if (entry.maxRegressionPercent === null || (typeof entry.maxRegressionPercent === "number" && entry.maxRegressionPercent > 0)) {
     state.maxRegressionPercent = entry.maxRegressionPercent;

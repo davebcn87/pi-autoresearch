@@ -196,7 +196,7 @@ The agent runs autonomously: edit → `experiment` (which runs, checks, decides,
 Every result is recorded directly in **Pi's session tree** (`autoresearch-config` / `autoresearch-run` custom entries) and mirrored to a gitignored `.auto/log.jsonl` file. This means:
 
 - **Zero git pollution** — `.auto/` is auto-excluded in `.git/info/exclude`; code branches contain only clean code commits
-- **Tree- & branch-safe** — Pi `/tree` and `/fork` branch/rewind experiment history natively, and `git checkout autoresearch/frontier/run-<N>` never rewinds or conflicts with your log
+- **Tree- & branch-safe** — Pi `/tree` and `/fork` branch/rewind experiment history natively, together with the settings (strategy, weights, goal directions, regression floor, time goal) in force at that point, and `git checkout autoresearch/frontier/run-<N>` never rewinds or conflicts with your log
 - **Survives compactions & restarts** — Pi retains custom entries across compactions and `/resume`, while `.auto/prompt.md` captures high-level rules
 - **Human & tool readable** — `.auto/log.jsonl` remains available on disk for `jq`, `finalize.sh`, and the browser dashboard
 

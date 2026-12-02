@@ -7,7 +7,8 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - **Autoresearch starts only when you ask.** Opening Pi in a folder that already has `.auto/` used to turn the loop and its panel on. A session now starts with `/autoresearch`, `/autoresearch resume` or a skill.
-- **Resuming restores every setting.** Strategy, regression floor, run limit and time goal are rebuilt from the log, along with the objectives and history that were already restored.
+- **Settings follow the session tree.** A change to the strategy, weights, goal directions, regression floor or time goal, from `/autoresearch config` or `experiment_set`, is recorded in Pi's session tree without starting a new baseline. `/tree` and `/fork` put back the settings that were in force at that point; before, they rewound the runs and left the newest settings in place. `.auto/config.json` remains the file every run reads, a plain session start keeps edits made to it by hand, and `maxIterations` is never changed by a tree move.
+- **Renaming a session, or changing its goals alongside a `mode`, no longer splits the history into a new baseline when the session is reloaded.**
 
 ### Added
 

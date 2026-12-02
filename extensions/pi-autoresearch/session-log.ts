@@ -43,7 +43,8 @@ export function reconstructFromSessionBranch(
   for (const entry of branchEntries) {
     if (entry.type !== "custom" || !entry.data || typeof entry.data !== "object") continue;
     if (entry.customType === CONFIG_ENTRY_TYPE) {
-      hasConfig = true;
+      // A settings-only entry does not start a log, so it must not hide the on-disk history either.
+      if ((entry.data as { resetBaseline?: unknown }).resetBaseline !== false) hasConfig = true;
       lines.push(JSON.stringify({ type: "config", ...(entry.data as Record<string, unknown>) }));
     } else if (entry.customType === RUN_ENTRY_TYPE) {
       lines.push(JSON.stringify(entry.data));
