@@ -80,6 +80,7 @@ import {
   reconstructFromSessionBranch,
 } from "./session-log.ts";
 export { resolveSecondaryDirection, projectLog, selectExperimentTips };
+import { applyAtomicEdits, type AtomicEdit } from "./edits.ts";
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
 import {
   autoresearchSummaryPathsFor,
@@ -265,6 +266,28 @@ export const RunParams = Type.Object({
     description:
       "Short description of what this experiment tries (used as commit message on keep and log entry description).",
   }),
+  edits: Type.Optional(
+    Type.Array(
+      Type.Object({
+        path: Type.String({ description: "File to change, relative to the working directory." }),
+        oldText: Type.String({
+          description:
+            "Exact text to replace; it must occur once in the file. With endText, only the first line(s) of the block to replace.",
+        }),
+        endText: Type.Optional(
+          Type.String({
+            description:
+              "Last line(s) of the block to replace, occurring once after oldText. Everything from oldText through endText is replaced, so a whole function can be rewritten without repeating its old body.",
+          })
+        ),
+        newText: Type.String({ description: "Replacement text." }),
+      }),
+      {
+        description:
+          "Code changes to apply before the benchmark runs, so the change and its measurement take one call. All edits apply or none do; if any fails to match, nothing is written and the benchmark does not run.",
+      }
+    )
+  ),
   hypothesis: Type.Optional(
     Type.String({
       description: "Why you expect this change to improve the primary metric (recorded before seeing results).",
@@ -2510,6 +2533,7 @@ function buildHistoryAnnotations(
     promptGuidelines: [
       "Use experiment_run for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
       "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
+      "Pass each experiment's code changes in experiment_run's `edits` instead of a separate edit call, so the change and its measurement take one call. To rewrite a whole block, give its first line(s) as oldText and its last line(s) as endText.",
     ],
     annotations: {
       readOnlyHint: false,
@@ -2584,6 +2608,35 @@ function buildHistoryAnnotations(
             durationSeconds: 0,
             passed: false,
             crashed: true,
+            timedOut: false,
+            tailOutput: "",
+            checksPass: null,
+            checksTimedOut: false,
+            checksOutput: "",
+            checksDuration: 0,
+            parsedMetrics: null,
+            parsedPrimary: null,
+            metricName: state.metricName,
+            metricUnit: state.metricUnit,
+            logged: false,
+          } as RunDetails,
+        };
+      }
+
+      const edits = Array.isArray(params.edits) ? (params.edits as AtomicEdit[]) : [];
+      const edited = applyAtomicEdits(workDir, edits);
+      if (!edited.ok) {
+        return {
+          content: [{
+            type: "text",
+            text: `❌ Edit failed — no file was changed and the benchmark did NOT run.\n${edited.error}\nRead the file and retry experiment_run with corrected edits.`,
+          }],
+          details: {
+            command,
+            exitCode: null,
+            durationSeconds: 0,
+            passed: false,
+            crashed: false,
             timedOut: false,
             tailOutput: "",
             checksPass: null,
@@ -3383,6 +3436,9 @@ function buildHistoryAnnotations(
       text += theme.fg("muted", args.description || args.command || "");
       if (args.command && args.description && args.command !== args.description) {
         text += theme.fg("dim", ` (${args.command})`);
+      }
+      if (Array.isArray(args.edits) && args.edits.length > 0) {
+        text += theme.fg("dim", ` [${args.edits.length} edit${args.edits.length === 1 ? "" : "s"}]`);
       }
       if (args.timeout_seconds) {
         text += theme.fg("dim", ` [timeout: ${args.timeout_seconds}s]`);
