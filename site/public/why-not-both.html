@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#070a08">
+<meta name="description" content="pi-autoresearch 2.2 lets one loop chase several goals at once. It keeps the run that's best on balance, or every trade-off as its own git branch for the agent to combine.">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Why Not Both? — pi-autoresearch 2.2">
+<meta property="og:description" content="Give the loop every goal that counts. It keeps what's best on balance, or every trade-off as a git branch, and tells the agent which two to combine.">
+<meta property="og:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-why-not-both.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A terminal window reading WHY NOT BOTH? in block letters, above the command pi install npm:pi-autoresearch.">
+<meta property="og:url" content="https://davebcn87.github.io/pi-autoresearch/why-not-both.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Why Not Both? — pi-autoresearch 2.2">
+<meta name="twitter:description" content="Give the loop every goal that counts. It keeps what's best on balance, or every trade-off as a git branch, and tells the agent which two to combine.">
+<meta name="twitter:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-why-not-both.png">
+<meta name="twitter:image:alt" content="A terminal window reading WHY NOT BOTH? in block letters, above the command pi install npm:pi-autoresearch.">
+<link rel="canonical" href="https://davebcn87.github.io/pi-autoresearch/why-not-both.html">
+<link rel="icon" href="assets/og-image.webp">
+<title>Why Not Both? — pi-autoresearch 2.2</title>
+<style>
+  :root {
+    --canvas: #070a08;
+    --ink: #eafff1;
+    --secondary: rgb(226 255 237 / 74%);
+    --tertiary: rgb(216 255 230 / 56%);
+    --border: rgb(113 255 159 / 18%);
+    --strong-border: rgb(113 255 159 / 34%);
+    --tint: rgb(113 255 159 / 4.5%);
+    --dark: #040605;
+    --green: #71ff9f;
+    --green-soft: rgb(113 255 159 / 14%);
+    --yellow: #ffd166;
+    --red: #ff6b7a;
+    --cyan: #67e8ff;
+    /* Homepage Pi terminal palette */
+    --term-bg: #282c34;
+    --term-chrome: #21252b;
+    --term-fg: #f1f1f4;
+    --term-dim: #7f848e;
+    --term-blue: #5faeff;
+    --term-green: #5fd787;
+    --term-yellow: #ffaf00;
+    --term-red: #ff5f5f;
+    --term-purple: #b294bb;
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 420px at 50% -120px, rgb(113 255 159 / 7%), transparent 70%),
+      var(--canvas);
+    color: var(--ink);
+    font-family: var(--font);
+    font-size: 17px;
+    line-height: 1.6;
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; transition: color 150ms ease; }
+  a:hover { color: var(--green); }
+  code, pre { font-family: var(--mono); }
+  code { font-size: 0.88em; color: var(--cyan); }
+  button { font: inherit; color: inherit; }
+
+  .shell { max-width: 820px; margin: 0 auto; padding: 0 24px; }
+
+  /* Sticky header + scroll hairline */
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgb(7 10 8 / 88%);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .read-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: var(--green);
+    transform-origin: left center;
+    transform: scaleX(0);
+    pointer-events: none;
+    opacity: 0.85;
+  }
+  .header-inner { display: flex; justify-content: space-between; align-items: center; height: 60px; font-size: 14px; }
+  .wordmark { font-family: var(--mono); font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .nav { display: flex; align-items: center; gap: 22px; color: var(--secondary); }
+  .nav a { text-decoration: none; }
+  .nav-cta {
+    padding: 5px 11px;
+    border: 1px solid var(--strong-border);
+    border-radius: 6px;
+    color: var(--green);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    background: var(--tint);
+    white-space: nowrap;
+    transition: background-color 160ms ease, border-color 160ms ease, transform 150ms var(--ease-out);
+  }
+  .nav-cta:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) {
+    .nav-cta:hover { background: var(--green-soft); border-color: var(--green); color: var(--ink); }
+  }
+
+  main.shell { padding-block: 72px 104px; }
+  .eyebrow {
+    margin: 0 0 16px;
+    color: var(--green);
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px rgb(113 255 159 / 55%); }
+  h1 { margin: 0 0 20px; max-width: 22ch; font-size: clamp(2.3rem, 5.2vw, 3.8rem); line-height: 1.05; letter-spacing: -0.032em; text-wrap: balance; }
+  .lede { max-width: 58ch; margin: 0; color: var(--secondary); font-size: 20px; line-height: 1.48; }
+  .lede strong { color: var(--ink); }
+  h2 { margin: 64px 0 12px; font-size: clamp(1.45rem, 3vw, 1.95rem); line-height: 1.15; letter-spacing: -0.02em; }
+  p, li { max-width: 64ch; }
+  p { margin: 0 0 14px; color: var(--secondary); }
+  strong { color: var(--ink); font-weight: 600; }
+
+  .note {
+    margin: 20px 0 0;
+    padding: 2px 0 2px 16px;
+    border-left: 2px solid var(--strong-border);
+    color: var(--secondary);
+    font-size: 15.5px;
+  }
+
+  /* A line quoted from someone else's write-up */
+  .pull { margin: 22px 0 18px; padding: 4px 0 4px 18px; border-left: 2px solid var(--green); }
+  .pull p { margin: 0; color: var(--ink); font-size: 19px; line-height: 1.45; }
+  .pull footer { margin-top: 6px; color: var(--tertiary); font-size: 13.5px; }
+
+  /* Hero install pill */
+  .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+  .copy-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 10px 9px 14px;
+    border: 1px solid var(--strong-border);
+    border-radius: 8px;
+    background: var(--dark);
+    font-family: var(--mono);
+    font-size: 13.5px;
+    color: var(--ink);
+    cursor: pointer;
+    transition: border-color 160ms ease, background-color 160ms ease, transform 150ms var(--ease-out);
+  }
+  .copy-pill:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) {
+    .copy-pill:hover { border-color: var(--green); background: rgb(113 255 159 / 6%); }
+  }
+  .copy-pill .prompt { color: var(--green); user-select: none; }
+  .copy-badge {
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: var(--tint);
+    border: 1px solid var(--border);
+    color: var(--secondary);
+    font-size: 12px;
+    transition: color 160ms ease, border-color 160ms ease, background-color 160ms ease, filter 140ms ease, opacity 140ms ease;
+  }
+  .copy-pill.is-copied .copy-badge,
+  .term-btn.is-copied { color: var(--term-green); border-color: rgb(95 215 135 / 45%); background: rgb(95 215 135 / 12%); }
+  .is-swapping { filter: blur(2px); opacity: 0.45; }
+  .hero-meta { color: var(--tertiary); font-family: var(--mono); font-size: 12.5px; }
+
+  /* Homepage Pi terminal frame */
+  figure { margin: 22px 0 24px; }
+  .hero-figure { margin: 34px 0 8px; }
+  .term-frame {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 9%);
+    border-radius: var(--radius);
+    background: var(--term-bg);
+    box-shadow:
+      0 24px 64px rgb(8 72 43 / 22%),
+      0 6px 24px rgb(4 44 25 / 18%);
+  }
+  .term-chrome {
+    min-height: 40px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    border-bottom: 1px solid rgb(255 255 255 / 8%);
+    background: var(--term-chrome);
+    color: rgb(255 255 255 / 54%);
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .term-lights { display: flex; gap: 7px; }
+  .term-lights i { width: 9px; height: 9px; border-radius: 50%; background: #e06c75; }
+  .term-lights i:nth-child(2) { background: #e5c07b; }
+  .term-lights i:nth-child(3) { background: #98c379; }
+  .term-title { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .term-controls { justify-self: end; display: inline-flex; align-items: center; gap: 8px; }
+  .term-shell { color: rgb(255 255 255 / 32%); }
+  .term-btn {
+    white-space: nowrap;
+    padding: 3px 8px;
+    border: 1px solid rgb(255 255 255 / 14%);
+    border-radius: 5px;
+    background: rgb(255 255 255 / 4%);
+    color: rgb(255 255 255 / 74%);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease, transform 140ms var(--ease-out);
+  }
+  .term-btn:active { transform: scale(0.96); }
+  @media (hover: hover) and (pointer: fine) {
+    .term-btn:hover { border-color: rgb(255 255 255 / 30%); color: var(--term-fg); background: rgb(255 255 255 / 9%); }
+  }
+  .term-btn.is-inviting {
+    border-color: rgb(95 215 135 / 50%);
+    color: var(--term-green);
+    background: rgb(95 215 135 / 10%);
+  }
+
+  .term-screen {
+    margin: 0;
+    padding: 18px 20px;
+    background: var(--term-bg);
+    color: var(--term-fg);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.48;
+    white-space: pre;
+    overflow-x: auto;
+    tab-size: 2;
+    transition: opacity 150ms var(--ease-out), filter 150ms var(--ease-out);
+  }
+
+  /* ANSI spans */
+  .a-b { font-weight: 700; }
+  .a-d { color: var(--term-dim); }
+  .a-g { color: var(--term-green); }
+  .a-y { color: var(--term-yellow); }
+  .a-r { color: var(--term-red); }
+  .a-bl { color: var(--term-blue); }
+  .a-p { color: var(--term-purple); }
+  .a-w { color: var(--term-fg); }
+  .a-cur { background: var(--term-fg); color: var(--term-bg); }
+  .a-hi-g { color: var(--term-green); font-weight: 700; text-shadow: 0 0 12px rgb(95 215 135 / 40%); }
+  .a-hi-y { color: var(--term-yellow); font-weight: 700; text-shadow: 0 0 12px rgb(255 175 0 / 40%); }
+
+  /* A bordered overlay inside a terminal, drawn with CSS so its edges hold in any monospace font */
+  .tui-box {
+    display: block;
+    margin-bottom: 14px;
+    padding: 5px 12px 6px;
+    border: 1px solid rgb(255 255 255 / 22%);
+    border-radius: 8px;
+  }
+
+  figcaption { margin-top: 10px; color: var(--tertiary); font-size: 13px; }
+  figcaption code { color: var(--cyan); }
+
+  /* Choice lists that drive a terminal below them */
+  .choice-lab { margin: 20px 0 0; }
+  .choice-figure { margin: 0; }
+  .rules {
+    display: grid;
+    margin: 0 0 14px;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .rules li { max-width: none; margin: 0; border-top: 1px solid var(--border); }
+  .rules li:first-child { border-top: 0; }
+  .rule-btn {
+    width: 100%;
+    text-align: left;
+    display: grid;
+    grid-template-columns: 140px 1fr auto;
+    gap: 14px;
+    align-items: baseline;
+    padding: 12px 16px;
+    border: 0;
+    background: var(--dark);
+    cursor: pointer;
+    position: relative;
+    transition: background-color 150ms ease, transform 140ms var(--ease-out);
+  }
+  .rule-btn::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 2.5px;
+    background: var(--accent, var(--green));
+    transform: scaleY(0);
+    transition: transform 200ms var(--ease-out);
+  }
+  .rule-btn[aria-pressed="true"] { background: var(--tint); }
+  .rule-btn[aria-pressed="true"]::before { transform: scaleY(1); }
+  .rule-btn:active { transform: scale(0.994); }
+  @media (hover: hover) and (pointer: fine) {
+    .rule-btn:hover { background: var(--tint); }
+  }
+  .verdict { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+  .verdict.keep { color: var(--green); }
+  .verdict.discard { color: var(--yellow); }
+  .verdict.fail { color: var(--red); }
+  .verdict.setting { color: var(--cyan); }
+  .rule-desc { color: var(--secondary); font-size: 15px; }
+  .rule-hint { font-family: var(--mono); font-size: 11px; color: var(--tertiary); opacity: 0.6; transition: opacity 150ms ease, color 150ms ease; }
+  .rule-btn[aria-pressed="true"] .rule-hint { opacity: 1; color: var(--ink); }
+
+  /* Measured tables */
+  .bench-card {
+    margin: 22px 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--dark);
+    overflow: hidden;
+  }
+  .bench-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13.5px; }
+  .bench-table th, .bench-table td { padding: 12px 16px; text-align: right; border-top: 1px solid var(--border); }
+  .bench-table thead th {
+    border-top: 0;
+    color: var(--tertiary);
+    font-size: 11.5px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: var(--tint);
+  }
+  .bench-table th:first-child, .bench-table td:first-child { text-align: left; font-family: var(--font); font-size: 15px; color: var(--ink); }
+  .bench-table td:nth-child(2) { color: var(--tertiary); }
+  .bench-table td:nth-child(3) { color: var(--ink); font-weight: 600; }
+  .bench-table td:nth-child(4) { color: var(--secondary); }
+  .bench-table td.gain { color: var(--green); font-weight: 600; }
+  .bench-table td.behind { color: var(--yellow); font-weight: 600; }
+  .bench-table .sub { color: var(--tertiary); font-size: 13px; font-weight: 400; }
+  .bench-foot { margin: 0 0 14px; color: var(--tertiary); font-size: 13px; line-height: 1.55; }
+
+  /* Compact labelled lists */
+  .checklist { display: grid; margin: 18px 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .checklist li { max-width: none; display: grid; grid-template-columns: 196px 1fr; gap: 18px; margin: 0; padding: 13px 18px; border-top: 1px solid var(--border); background: var(--dark); }
+  .checklist li:first-child { border-top: 0; }
+  .checklist b { color: var(--ink); font-weight: 600; font-size: 15px; }
+  .checklist span { color: var(--secondary); font-size: 15px; }
+
+  .closing { margin-top: 20px; color: var(--ink); font-size: 18px; }
+  .footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--border); }
+  .footer p { font-size: 14.5px; }
+
+  /* Progressive-enhancement reveals */
+  .motion-on .hero-enter {
+    opacity: 0;
+    transform: translateY(14px);
+    animation: heroIn 500ms var(--ease-out) forwards;
+  }
+  .motion-on .hero-enter:nth-child(1) { animation-delay: 0ms; }
+  .motion-on .hero-enter:nth-child(2) { animation-delay: 55ms; }
+  .motion-on .hero-enter:nth-child(3) { animation-delay: 115ms; }
+  .motion-on .hero-enter:nth-child(4) { animation-delay: 170ms; }
+  @keyframes heroIn { to { opacity: 1; transform: none; } }
+
+  .motion-on .reveal {
+    opacity: 0;
+    transform: translateY(14px);
+    transition: opacity 460ms var(--ease-out), transform 460ms var(--ease-out);
+  }
+  .motion-on .reveal.is-visible { opacity: 1; transform: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .motion-on .hero-enter { transform: none; animation: fadeOnly 220ms ease forwards; animation-delay: 0ms !important; }
+    .motion-on .reveal { transform: none; transition: opacity 220ms ease; }
+    @keyframes fadeOnly { to { opacity: 1; } }
+    .is-swapping { filter: none; }
+  }
+
+  @media (max-width: 640px) {
+    main.shell { padding-block: 48px 72px; }
+    .lede { font-size: 18px; }
+    .header-inner { gap: 10px; }
+    .wordmark { font-size: 13px; }
+    .copy-pill { font-size: 12px; padding: 8px 9px 8px 12px; gap: 8px; }
+    .term-chrome { grid-template-columns: auto 1fr auto; padding: 0 11px; gap: 8px; }
+    .term-title { text-align: left; }
+    .term-screen { padding: 14px 13px; font-size: 11px; line-height: 1.44; }
+    .term-screen.is-wrappable { white-space: pre-wrap; }
+    .tui-box { padding: 4px 8px 5px; }
+    .rule-btn { grid-template-columns: 1fr auto; gap: 4px 12px; }
+    .rule-desc { grid-column: 1 / -1; }
+    .bench-table { font-size: 12px; }
+    .bench-table th, .bench-table td { padding: 10px 10px; }
+    .bench-table th:first-child, .bench-table td:first-child { font-size: 13.5px; }
+    .bench-table .sub { display: none; }
+    .checklist li { grid-template-columns: 1fr; gap: 4px; }
+    .nav { gap: 10px; }
+    .term-shell { display: none; }
+  }
+
+  /* The header has to fit the wordmark and three links on the narrowest phones */
+  @media (max-width: 380px) {
+    .wordmark img { display: none; }
+  }
+  @media (max-width: 350px) {
+    .nav a:first-child { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="shell header-inner">
+    <a class="wordmark" href="index.html"><img src="assets/og-image.webp" width="24" height="24" alt="" style="border-radius:4px">pi-autoresearch</a>
+    <nav class="nav" aria-label="Site">
+      <a href="configuration.html">Docs</a>
+      <a href="https://github.com/davebcn87/pi-autoresearch">GitHub</a>
+      <a class="nav-cta" href="#install">Get 2.2</a>
+    </nav>
+  </div>
+  <div class="read-progress" id="read-progress" aria-hidden="true"></div>
+</header>
+
+<main class="shell">
+  <article>
+    <header>
+      <p class="eyebrow hero-enter"><span class="live-dot" aria-hidden="true"></span>Release · v2.2.0</p>
+      <h1 class="hero-enter">Why Not Both?</h1>
+      <p class="lede hero-enter">Fast for one request, or fast for many at once? In 2.0 you picked one number and the loop chased it. In 2.2 you list every goal that counts, and the loop keeps what's best on balance. Tobi Lütke's inference engine, tuned with 2.2, now <a href="#measured">outruns vLLM at both</a>.</p>
+      <div class="hero-actions hero-enter">
+        <button class="copy-pill" type="button" data-copy="pi install npm:pi-autoresearch" aria-label="Copy install command: pi install npm:pi-autoresearch">
+          <span><span class="prompt">$ </span>pi install npm:pi-autoresearch</span>
+          <span class="copy-badge" data-copy-label>Copy</span>
+        </button>
+        <span class="hero-meta">Covers 2.1 and 2.2 · runs on Pi 1.7</span>
+      </div>
+    </header>
+
+    <!-- 1. The same two runs, judged by one number and by both -->
+    <figure class="hero-figure reveal" id="rules-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">2.0 vs 2.2 — the same two runs</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" id="replay-rules">↻ Replay</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="rules-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Illustrative runs against a baseline of 400 and 340. <code>solo_tps</code> is tokens per second for one request; <code>crowd_tps</code> is the total for sixteen at once.</figcaption>
+    </figure>
+
+    <!-- 2. The session that showed the problem -->
+    <h2>What one number cost</h2>
+    <p>In one session before this release, <a href="https://x.com/tobi/status/2127894467030253948">Tobi ran 78 experiments</a> on that engine with one number in charge: tokens per second for a single request. The loop took it from 47.7 to 458.8, yet discarded the runs with the session's best time-to-first-token and best throughput under load because that single number dipped.</p>
+
+    <div class="bench-card reveal">
+      <table class="bench-table">
+        <thead>
+          <tr>
+            <th>Measured</th>
+            <th>Kept <span class="sub">· run #52</span></th>
+            <th>Discarded <span class="sub">· #54, #55</span></th>
+            <th>Discarded vs kept</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One request</td>
+            <td>458.8 tok/s</td>
+            <td>424.4 · 285.6</td>
+            <td class="behind">−7.5% · −38%</td>
+          </tr>
+          <tr>
+            <td>Time to first token</td>
+            <td>2,388 ms</td>
+            <td>1,837 ms</td>
+            <td class="gain">23% sooner</td>
+          </tr>
+          <tr>
+            <td>8 at once</td>
+            <td>396 tok/s</td>
+            <td>533.6 tok/s</td>
+            <td class="gain">+35%</td>
+          </tr>
+          <tr>
+            <td>16 at once</td>
+            <td>338 tok/s</td>
+            <td>599.6 tok/s</td>
+            <td class="gain">+77%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="bench-foot">From <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/docs/knowledge/autoresearch-history.md">the write-up of that session</a>: 78 runs, 22 kept, 43 discarded, 13 crashed. The discarded column holds the best values recorded across runs #54 and #55. The rows for 8 and 16 at once are tokens per second summed over every stream.</p>
+
+    <blockquote class="pull">
+      <p>“The single-metric gate cannot see that tradeoff.”</p>
+      <footer>The same write-up, on why those runs were lost.</footer>
+    </blockquote>
+
+    <!-- 3. Several goals, judged on balance -->
+    <h2>List every goal that counts</h2>
+    <p>Tell the agent which numbers matter and have <code>.auto/measure.sh</code> print a <code>METRIC</code> line for each. The agent registers them through <code>experiment_init</code> as equal <code>objectives</code>. From then on a run is kept only if it's better <strong>on balance</strong>: the geometric mean of every goal's change against your baseline. A loss on one goal must be paid for by a gain on another, and steep losses cost more than they look. Halve one goal and you need to double another just to break even.</p>
+    <p>Pi calls the best run on balance the <strong>knee</strong>. Pick a run to see what comes back:</p>
+
+    <div class="choice-lab reveal" id="pick-lab">
+      <ul class="rules" aria-label="Runs to judge — select one to preview the output">
+        <li>
+          <button class="rule-btn" type="button" data-pick="trade" style="--accent: var(--green)" aria-pressed="true">
+            <span class="verdict keep">a fair trade</span>
+            <span class="rule-desc">A little slower alone, far faster in a crowd. Better on balance, so it's committed.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-pick="cliff" style="--accent: var(--yellow)" aria-pressed="false">
+            <span class="verdict discard">a cliff</span>
+            <span class="rule-desc">A little faster alone, half the speed in a crowd. Worse on balance, so nothing is committed.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-pick="floor" style="--accent: var(--red)" aria-pressed="false">
+            <span class="verdict fail">past the floor</span>
+            <span class="rule-desc">Better on balance, but one goal fell further than the 10% floor you set.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+      </ul>
+
+      <figure class="choice-figure">
+        <div class="term-frame">
+          <div class="term-chrome">
+            <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-title" id="pick-title">experiment_run — keep</span>
+            <span class="term-controls"><span class="term-shell" id="pick-aside">code committed</span></span>
+          </div>
+          <pre class="term-screen" id="pick-screen" aria-live="polite"></pre>
+        </div>
+      </figure>
+    </div>
+
+    <p class="note"><strong>Want a hard limit?</strong> Set a regression floor in <code>/autoresearch config</code> and no goal may fall more than 5, 10, 15 or 20% below baseline, whatever the balance says. <strong>Noisy benchmark?</strong> Give a goal a <code>min_delta_percent</code> so jitter can't pass for progress.</p>
+
+    <!-- 4. The frontier and the cross -->
+    <h2>Or keep every trade-off</h2>
+    <p>Best on balance still names one winner. Set the strategy to <code>pareto</code>, at the start or mid-run, and the loop keeps every run that no other run beats on all goals at once: the frontier. Each kept frontier run gets its own branch, <code>autoresearch/frontier/run-N</code>. When a later run beats it across every goal, that branch is pruned and the commit stays in history.</p>
+    <p>When two branches are each best at a different goal, Pi names them and hands the agent the <code>git diff</code> between them. Two specialists become the raw material for one commit that is good at both.</p>
+
+    <figure class="reveal" id="frontier-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title" id="frontier-title">pi — the frontier after run #1</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" id="frontier-next">Next run ▸</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="frontier-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Illustrative runs; the axes are not to scale. Press <strong>Run the cross</strong> to see run #4 beat both specialists on both goals and their branches get pruned.</figcaption>
+    </figure>
+
+    <p>The idea comes from <a href="https://arxiv.org/abs/2507.19457">GEPA</a>, a prompt optimizer that outperformed reinforcement learning with up to 35× fewer rollouts. It does three things: it reflects on full traces instead of a bare score, keeps a frontier instead of one winner, and merges candidates that are good at different things. The loop already did the first. 2.2 adds the other two, for code. It isn't full GEPA: everything runs in one worktree without populations or minibatches, and the agent handles the merging.</p>
+
+    <!-- 5. Re-weighting without restarting -->
+    <h2>Change your mind mid-run</h2>
+    <p>Halfway through, you decide a single request matters more. Open <code>/autoresearch config</code>, raise its weight, and the next run is judged by the new balance. No restart, no new baseline. The same screen switches between the knee and the frontier, flips a goal's direction, and promotes a metric you were only watching into a goal.</p>
+
+    <div class="choice-lab reveal" id="config-lab">
+      <ul class="rules" aria-label="Config settings — select one to preview the widget">
+        <li>
+          <button class="rule-btn" type="button" data-preset="equal" style="--accent: var(--cyan)" aria-pressed="true">
+            <span class="verdict setting">equal weights</span>
+            <span class="rule-desc">Both goals count the same. The crowd specialist is the knee.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-preset="solo" style="--accent: var(--cyan)" aria-pressed="false">
+            <span class="verdict setting">solo counts 4×</span>
+            <span class="rule-desc">One request now outweighs the crowd. The knee moves to the other run.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+        <li>
+          <button class="rule-btn" type="button" data-preset="frontier" style="--accent: var(--cyan)" aria-pressed="false">
+            <span class="verdict setting">frontier</span>
+            <span class="rule-desc">No single winner. Both specialists stay, each on its own branch.</span>
+            <span class="rule-hint">preview</span>
+          </button>
+        </li>
+      </ul>
+
+      <figure class="choice-figure">
+        <div class="term-frame">
+          <div class="term-chrome">
+            <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-title">pi — /autoresearch config</span>
+            <span class="term-controls"><span class="term-shell">applies immediately</span></span>
+          </div>
+          <pre class="term-screen" id="config-screen" aria-live="polite"></pre>
+        </div>
+        <figcaption>The same three kept runs each time. Only the balance changes.</figcaption>
+      </figure>
+    </div>
+
+    <!-- 6. Where the first engine tuned with it stands -->
+    <h2 id="measured">Both, measured</h2>
+    <p>Tobi runs this release on a loop of his own: a Rust inference engine built for one NVIDIA DGX Station. Its instructions name two goals as equals, speed for a single request and throughput for many, and forbid trading away model quality for either. After tuning with 2.2, here's how it compares with vLLM on the same machine:</p>
+
+    <div class="bench-card reveal">
+      <table class="bench-table">
+        <thead>
+          <tr>
+            <th>Measured</th>
+            <th>vLLM</th>
+            <th>ds serve</th>
+            <th>Difference</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One request <span class="sub">(decode)</span></td>
+            <td>253.6 tok/s</td>
+            <td>383.9–434.1 tok/s</td>
+            <td class="gain">1.51–1.71× faster</td>
+          </tr>
+          <tr>
+            <td>Four at once <span class="sub">(per stream)</span></td>
+            <td>81.2 tok/s</td>
+            <td>131.9 tok/s</td>
+            <td class="gain">1.62× faster</td>
+          </tr>
+          <tr>
+            <td>Time to first token <span class="sub">(warm, p50)</span></td>
+            <td>199.7 ms</td>
+            <td>132–172 ms</td>
+            <td class="gain">14–34% sooner</td>
+          </tr>
+          <tr>
+            <td>Boot</td>
+            <td>~250 s</td>
+            <td>5 s</td>
+            <td class="gain">~50× faster</td>
+          </tr>
+          <tr>
+            <td>Coding-agent run <span class="sub">(wall time)</span></td>
+            <td>89.0 s</td>
+            <td>77.9 s</td>
+            <td class="gain">12.5% faster</td>
+          </tr>
+          <tr>
+            <td>Accuracy <span class="sub">(MMLU-Pro, 200 questions)</span></td>
+            <td>84.5%</td>
+            <td>83.0%</td>
+            <td>within 1σ</td>
+          </tr>
+          <tr>
+            <td>Cold prefill <span class="sub">(15k tokens)</span></td>
+            <td>23,757 tok/s</td>
+            <td>21,468–22,834 tok/s</td>
+            <td class="behind">4–10% slower</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="bench-foot">Measured by Tobi on one NVIDIA DGX Station GB300 running DeepSeek-V4.1-Flash, with <code>ds serve</code> at commit <code>da59dae</code>; <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/README.md#measured-performance-ds-serve-vs-native-vllm-on-gb300">full table and method</a>. Four at once and accuracy come from a 200-question MMLU-Pro run; the other rows come from a Pi coding-agent benchmark on which both engines passed every grader test. This is his engine's result, not a controlled test of the release: other tools helped write it, and 2.2 is the loop it was tuned with.</p>
+    <p>Cold prefill still belongs to vLLM.</p>
+
+    <!-- 7. The rest of 2.1 and 2.2 -->
+    <h2>Also in 2.1 and 2.2</h2>
+    <p>Five smaller changes ship in 2.1 and 2.2:</p>
+    <ul class="checklist reveal">
+      <li><b>Failed runs keep their code</b><span>A discard, crash or failed check no longer undoes your edits. The tree stays as it is and the full output goes to a log file, so the agent can fix forward. After five misses in a row, Pi prints the exact reset command.</span></li>
+      <li><b>The log lives in Pi</b><span>Every run is recorded in Pi's session tree, so <code>/tree</code> and <code>/fork</code> rewind and branch your experiment history along with the conversation.</span></li>
+      <li><b>Git history is only code</b><span><code>.auto/</code> is excluded from git for you. A kept run is one clean commit, and nothing else lands on your branch.</span></li>
+      <li><b>Tips when they apply</b><span>Coaching is situational and throttled: a benchmark past five minutes, crashes that repeat, a kept run that cost a secondary metric 5% or more.</span></li>
+      <li><b>A smaller, cheaper loop</b><span>The widget shrinks to a few lines with a one-line strip of recent runs. The autoresearch part of the system prompt no longer changes mid-session, so it stays in the prompt cache.</span></li>
+    </ul>
+
+    <!-- 8. Upgrade checklist -->
+    <h2>Before you upgrade</h2>
+    <p>Four things change if you're coming from 2.0:</p>
+    <ul class="checklist reveal">
+      <li><b>Tools are renamed</b><span><code>init_experiment</code> and <code>run_experiment</code> are now <code>experiment_init</code> and <code>experiment_run</code>. Update any <code>.auto/prompt.md</code>, skill or hook that names them. The reserved <code>TIMING</code> span is <code>experiment_run</code> too.</span></li>
+      <li><b>Discards stay in your tree</b><span>A run that isn't kept no longer reverts. Its edits remain uncommitted, and the next keep commits whatever is in the tree.</span></li>
+      <li><b><code>.auto/</code> leaves git</b><span>It goes into <code>.git/info/exclude</code> and is no longer committed. Sessions started on 2.0 still load from <code>.auto/log.jsonl</code>.</span></li>
+      <li><b>One <code>METRIC</code> per goal</b><span>With two or more goals, <code>.auto/measure.sh</code> must print every one. A higher-is-better goal at zero is rejected as a broken benchmark.</span></li>
+    </ul>
+
+    <!-- 9. Install + payoff -->
+    <h2 id="install">Try 2.2</h2>
+    <figure class="reveal">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title">install</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" data-copy="pi install npm:pi-autoresearch" data-copy-label>Copy</button>
+          </span>
+        </div>
+<pre class="term-screen is-wrappable"><span class="a-g">$</span> pi install npm:pi-autoresearch
+<span class="a-d"># then, inside pi</span>
+<span class="a-bl">/reload</span>
+<span class="a-bl">/autoresearch</span> make it fast for one request and for many at once, both count</pre>
+      </div>
+    </figure>
+    <p class="closing"><strong>You never wanted just one number. Now you don't have to pick.</strong></p>
+
+    <footer class="footer">
+      <p class="eyebrow">Shipped in</p>
+      <p>pi-autoresearch 2.1.0 and 2.2.0 (runs on Pi 1.7) — <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. Both releases are Tobi Lütke's pull requests, <a href="https://github.com/davebcn87/pi-autoresearch/pull/112">#112</a> and <a href="https://github.com/davebcn87/pi-autoresearch/pull/113">#113</a>. The frontier and the cross are borrowed from <a href="https://arxiv.org/abs/2507.19457">GEPA</a> (Agrawal et al., ICLR 2026).</p>
+    </footer>
+  </article>
+</main>
+
+<script src="why-not-both.js" defer></script>
+</body>
+</html>
