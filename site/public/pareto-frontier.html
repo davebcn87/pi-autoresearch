@@ -471,56 +471,18 @@
         </div>
         <pre class="term-screen" id="rules-screen" aria-live="polite"></pre>
       </div>
-      <figcaption>Illustrative runs against a baseline of 400 and 340. <code>solo_tps</code> is tokens per second for one request; <code>crowd_tps</code> is the total for sixteen at once.</figcaption>
+      <figcaption>Illustrative runs for an inference engine, against a baseline of 400 and 340. <code>solo_tps</code> is tokens per second for one request; <code>crowd_tps</code> is the total for sixteen at once.</figcaption>
     </figure>
 
-    <!-- 2. The session that showed the problem -->
-    <h2>What one number cost</h2>
-    <p>In one session before this release, <a href="https://x.com/tobi/status/2127894467030253948">we ran 78 experiments</a> on that engine with one number in charge: tokens per second for a single request. The loop took it from 47.7 to 458.8, yet discarded the runs with the session's best time-to-first-token and best throughput under load because that single number dipped.</p>
-
-    <div class="bench-card reveal">
-      <table class="bench-table">
-        <thead>
-          <tr>
-            <th>Measured</th>
-            <th>Kept <span class="sub">· run #52</span></th>
-            <th>Discarded <span class="sub">· #54, #55</span></th>
-            <th>Discarded vs kept</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>One request</td>
-            <td>458.8 tok/s</td>
-            <td>424.4 · 285.6</td>
-            <td class="behind">−7.5% · −38%</td>
-          </tr>
-          <tr>
-            <td>Time to first token</td>
-            <td>2,388 ms</td>
-            <td>1,837 ms</td>
-            <td class="gain">23% sooner</td>
-          </tr>
-          <tr>
-            <td>8 at once</td>
-            <td>396 tok/s</td>
-            <td>533.6 tok/s</td>
-            <td class="gain">+35%</td>
-          </tr>
-          <tr>
-            <td>16 at once</td>
-            <td>338 tok/s</td>
-            <td>599.6 tok/s</td>
-            <td class="gain">+77%</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="bench-foot">From <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/docs/knowledge/autoresearch-history.md">the write-up of that session</a>: 78 runs, 22 kept, 43 discarded, 13 crashed. The discarded column holds the best values recorded across runs #54 and #55. The rows for 8 and 16 at once are tokens per second summed over every stream.</p>
+    <!-- 2. Why one number is not enough, with the session that showed it -->
+    <h2>Why one number isn't enough</h2>
+    <p>The example on this page comes from real work. We were tuning an inference engine with the loop: the server that runs a language model on one machine. It has two jobs: answer a single request fast, for a person waiting on it, and stay fast when many requests arrive at once, which is how coding agents use it.</p>
+    <p>In one session before this release, <a href="https://x.com/tobi/status/2127894467030253948">we ran 78 experiments</a> with one number in charge: tokens per second for a single request. The loop took it from 47.7 to 458.8. It also discarded the two runs that did best under load, because that one number had dipped. Between them they reached 599.6 tokens per second with sixteen requests at once, against 338 on the code the loop kept.</p>
+    <p>The loop did what it was told. A run that gives up a little on its one number to gain a lot elsewhere looks like a loss, so it's thrown away. A run that gains a little by wrecking something else looks like a win, so it's kept. The figure above shows both, and every later run builds on what was kept. Most real goals come in pairs like this one: speed and memory, build time and bundle size, cost and quality.</p>
 
     <blockquote class="pull">
       <p>“The single-metric gate cannot see that tradeoff.”</p>
-      <footer>The same write-up, on why those runs were lost.</footer>
+      <footer>From <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/docs/knowledge/autoresearch-history.md">our write-up of that session</a>.</footer>
     </blockquote>
 
     <!-- 3. The idea being borrowed -->
@@ -640,7 +602,7 @@
 
     <!-- 7. Where the first engine tuned with it stands -->
     <h2 id="measured">Both goals, measured against vLLM</h2>
-    <p>We run this release on a loop of our own: a Rust inference engine built for one NVIDIA DGX Station. Its instructions name two goals as equals, speed for a single request and throughput for many, and forbid trading away model quality for either. After tuning with v2.2, here's how it compares with vLLM on the same machine:</p>
+    <p>The engine from the start of this page names those two goals as equals in its instructions, and forbids trading away model quality for either. After tuning with v2.2, here's how it compares with vLLM on the same machine:</p>
 
     <div class="bench-card reveal">
       <table class="bench-table">
