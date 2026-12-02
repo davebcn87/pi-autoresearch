@@ -46,7 +46,7 @@ Then start the loop inside pi:
 | Tool | Description |
 |------|-------------|
 | `experiment_init` | Session config — single metric or 2+ Pareto `objectives` (with optional `min_delta_percent`); logs to Pi session tree and auto-excludes `.auto/` via `.git/info/exclude` |
-| `experiment_run` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), leaves working tree intact on non-keep, and emits throttled coaching tips |
+| `experiment_run` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode) and on non-keep saves the attempt and reverts to the last kept code|
 
 ### `/autoresearch` command
 
@@ -183,11 +183,11 @@ Then `/reload` in pi.
 
 This activates autoresearch mode and makes the experiment tools available. If `.auto/prompt.md` does not exist, it also loads the `autoresearch-create` skill. Calling `/skill:autoresearch-create` directly also activates the mode before skill expansion. An existing `.auto/prompt.md` or experiment log activates a same-directory session, including when those files are created during an already-running session. An explicit pause remains visibly paused across reloads; finalize or deleting `.auto/` stops the session. Redirected working directories still require this session to opt in.
 
-The agent infers the goal and metric and calls `experiment_init` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `experiment_run`. Crashes, failed correctness checks, and discards are logged without committing — leaving the working tree intact alongside full run/checks log paths and a safe revert command (never establishing the baseline on failure); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
+The agent infers the goal and metric and calls `experiment_init` immediately, before implementation, optimization, or lengthy exploration. It then creates a branch, writes the playbook and benchmark/check scripts, and runs every attempt through `experiment_run`. Crashes, failed correctness checks, and discards are logged without committing and on non-keep saves the attempt and reverts to the last kept code); passing commands that omit the required `METRIC <primary>=<number>` line report a format error without logging or touching git. The first successful run establishes the baseline; optimization continues from there.
 
 ### 2. The loop
 
-The agent runs autonomously: edit → `experiment_run` (which runs, checks, decides, logs into Pi's session tree, and commits pure code on keep — or updates `autoresearch/frontier/run-<N>` in Pareto mode — while leaving the working tree intact on non-keep) → repeat. Code git history stays 100% clean because `.auto/` is excluded via `.git/info/exclude`, and Pi `/tree` forks/rewinds experiment history natively. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
+The agent runs autonomously: edit → `experiment_run` (which runs, checks, decides, logs into Pi's session tree, and commits pure code on keep — or updates `autoresearch/frontier/run-<N>` in Pareto mode and on non-keep saves the attempt and reverts to the last kept code) → repeat. Code git history stays 100% clean because `.auto/` is excluded via `.git/info/exclude`, and Pi `/tree` forks/rewinds experiment history natively. Continuation uses Pi’s native `{ continue: true }` boundary, not timers or injected “continue” messages.
 
 **Esc means pause.** Aborting an active run—including during a continuation boundary or retry backoff—leaves **autoresearch paused** visible and persisted across reloads. It never queues an automatic restart. Resume explicitly with `/autoresearch resume` (or `/autoresearch <context>`). Closing the dashboard with Esc only closes that UI; it does not abort the agent.
 

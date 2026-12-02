@@ -10,7 +10,7 @@ Pi-native autonomous experiment loop: try ideas, keep what improves your metric(
 ## Tools
 
 - **`experiment_init`** — configure the session with a single metric (`name`, `metric_name`, `metric_unit`, `direction`) **or** 2+ co-equal Pareto `objectives` (`[{ name, unit?, direction, min_delta_percent? }]`). Persists config into Pi's session tree, auto-excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror. Call again only if the optimization target changes.
-- **`experiment_run`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, tees full output from byte 0 to an overwriting temp log, parses `METRIC`/`TIMING`, logs into Pi's session tree (+ gitignored `.auto/log.jsonl` mirror), auto-commits **clean code only** on `keep` (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), and leaves the working tree intact on non-keep. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
+- **`experiment_run`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, tees full output from byte 0 to an overwriting temp log, parses `METRIC`/`TIMING`, logs into Pi's session tree (+ gitignored `.auto/log.jsonl` mirror), auto-commits **clean code only** on `keep` (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), and reverts to the last kept code on non-keep, saving the attempt (`git cherry-pick -n <sha>` from the result brings it back). Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
 
 ## Pi-Native Log & Session Files
 
@@ -33,7 +33,7 @@ Local helper scripts and mirrors live in `.auto/`, which is automatically added 
 1. Ask (or infer) the **Goal** and **Metric(s)** — single primary metric, OR 2–4 co-equal Pareto `objectives` (set `min_delta_percent`, e.g. `1.0`–`2.0`, on noisy metrics so jitter does not bloat the frontier) — then **call `experiment_init` immediately**, before implementation or lengthy exploration. Never replace the experiment tools with handwritten logs or shell-only loops.
 2. Infer **Command**, **Files in scope**, and **Constraints**. Create `autoresearch/<goal>-<date>` if needed, preserving existing user work.
 3. Read enough source to define a representative benchmark. Write `.auto/prompt.md`, `.auto/measure.sh`, and any required `.auto/checks.sh`.
-4. Call `experiment_run` for every attempt. Crashes and failed checks are logged without committing (leaving the working tree intact along with `Full run log` / `Full checks log` paths); neither establishes a baseline. If a passing command omits a required `METRIC` line, fix the script output format and re-run. **The first successful run** automatically establishes the baseline (and initial frontier point in Pareto mode).
+4. Call `experiment_run` for every attempt. Crashes and failed checks are logged and reverted to the last kept code (with `Full run log` / `Full checks log` paths); neither establishes a baseline. If a passing command omits a required `METRIC` line, fix the script output format and re-run. **The first successful run** automatically establishes the baseline (and initial frontier point in Pareto mode).
 5. Optimize relative to that baseline/frontier and continue the tool-managed loop immediately.
 
 ### `.auto/prompt.md`
@@ -93,7 +93,7 @@ Supported fields (lives under `ctx.cwd/.auto/config.json`):
 
 ### `.auto/checks.sh` (optional)
 
-Runs automatically after every passing benchmark when present. Failures log as `checks_failed` without committing (leaving the working tree intact) and tee full output to `Full checks log: <path>`. Keep stdout/stderr lean so errors surface immediately.
+Runs automatically after every passing benchmark when present. Failures log as `checks_failed` and revert to the last kept code and tee full output to `Full checks log: <path>`. Keep stdout/stderr lean so errors surface immediately.
 
 ## Loop Rules
 
@@ -102,7 +102,7 @@ Runs automatically after every passing benchmark when present. Failures log as `
 - **Don't overfit to the benchmark.** Favor general, principled improvements that hold up on real workloads, not benchmark-specific shortcuts.
 - **Watch secondary tradeoffs.** On `keep`, the tip system flags any secondary metric that regressed `>= 5%` vs baseline — verify tradeoffs are acceptable (or use Pareto mode if they are co-equal).
 - **Annotate runs with `hypothesis` and `prev_learning` / `asi`.** Everything lives durably in Pi's session tree; capture *why* an experiment worked or failed.
-- **Iterate or reset cleanly.** Discards and crashes leave your working tree intact so you can inspect the full log and fix forward — or reset cleanly to the last good commit when stuck (the tip system prints the exact safe revert command after 5 consecutive non-keep runs).
+- **Every run starts clean.** Discards, crashes and failed checks revert to the last kept code. To fix an attempt instead of redoing it, run the `git cherry-pick -n <sha>` printed in its result, then call `experiment_run` again.
 - **Use `.auto/ideas.md`** to track deferred ideas and dead ends; prune tried items.
 - **Resume via Pi (`pi -c` / `/resume`)** to keep full Pi session-tree history; use Pi `/tree` to fork or rewind search branches cleanly.
 

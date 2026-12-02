@@ -76,9 +76,9 @@ export function isBetterMetric(current: number, best: number, direction: Directi
 }
 
 const HIGHER_IS_BETTER_RE =
-  /(^|[_\-.])(tps|tok_?s|throughput|ops|qps|rps|fps|bw|bandwidth|gbps|gbs|tbs|hit_?rate|accept(ance)?|acc(uracy)?|score|f1|pass_?rate|speedup|util(ization)?)($|[_\-.])|tok\/s/i;
+  /(^|[\s_\-.])(tps|tok_?s|throughput|ops|qps|rps|fps|bw|bandwidth|gbps|gbs|tbs|hit_?rate|accept(ance)?|acc(uracy)?|score|f1|pass_?rate|speedup|util(ization)?)($|[\s_\-.])|tok\/s/i;
 const LOWER_IS_BETTER_RE =
-  /(^|[_\-.])(us|ms|sec|s|latency|lat|ttft|itl|tpot|time|duration|kb|mb|gb|mib|gib|bytes|mem|vram|hbm|rss|spill(s)?|stall(s)?|loss|err(or)?|ppl|perplexity|brier|kl)($|[_\-.])|µs/i;
+  /(^|[\s_\-.])(us|ms|sec|s|latency|lat|ttft|itl|tpot|time|duration|kb|mb|gb|mib|gib|bytes|mem|vram|hbm|rss|spill(s)?|stall(s)?|loss|err(or)?|ppl|perplexity|brier|kl)($|[\s_\-.])|µs/i;
 
 export function resolveSecondaryDirection(
   sm: Pick<ReconstructedMetricDef, "name" | "unit" | "direction">,

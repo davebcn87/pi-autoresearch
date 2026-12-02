@@ -6,7 +6,7 @@
  *
  * Provides:
  * - `experiment_init` tool — configures session objective, metric, unit, and direction
- * - `experiment_run` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (or leaves working tree intact with revert guidance & full log paths on non-keep), and persists .auto/ learnings
+ * - `experiment_run` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (and on non-keep saves the attempt and reverts to the last kept code), and persists .auto/ learnings
  * - Status widget showing experiment count + best metric + loop timing
  * - Fullscreen dashboard overlay via /autoresearch dashboard (opt-in shortcuts available)
  * - Adds autoresearch guidance via before_agent_start systemPromptOptions.sections (cache-safe)

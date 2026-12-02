@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ## [2.2.0] - 2026-11-30
 
+### Breaking Changes
+
+- **The tools are renamed:** `init_experiment` is now `experiment_init` and `run_experiment` is now `experiment_run`. Playbooks (`.auto/prompt.md`) and scripts that name the old tools need updating.
+
+### Fixed
+
+- **Every discard, crash and failed check ends on the last kept code.** The attempt is saved first as a code-only commit under `refs/autoresearch/attempts/<run>`, and the result prints `git cherry-pick -n <sha>` to bring it back. Leaving the edits in the tree (as first written for 2.1.0) let the next run measure them and the next keep commit them under another run's name.
+- **A new Pi session that continues an existing log keeps its history.** A session tree holding runs but no config no longer hides `.auto/log.jsonl`.
+- **Secondary metrics named by unit (`p99_ms`, `heap_mb`, `bundle_kb`) resolve to lower-is-better** when the primary is higher-is-better.
+
 ### Added
 
 - **Pi-native session-tree experiment log** (`extensions/pi-autoresearch/session-log.ts`): `init_experiment` and `run_experiment` persist `autoresearch-config` / `autoresearch-run` custom entries directly in Pi's session tree (`ctx.sessionManager.getBranch()`), with automatic `.auto/` exclusion in `.git/info/exclude` (worktree-aware) and a gitignored `.auto/log.jsonl` mirror. Pi `/tree` and `/fork` branch/rewind experiment history natively, and code branches stay 100% pure code commits.

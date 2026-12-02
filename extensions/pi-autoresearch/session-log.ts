@@ -37,17 +37,20 @@ export function reconstructFromSessionBranch(
   branchEntries: readonly SessionEntryLike[],
 ): ReconstructedJsonlState | null {
   const lines: string[] = [];
+  let hasConfig = false;
 
   for (const entry of branchEntries) {
     if (entry.type !== "custom" || !entry.data || typeof entry.data !== "object") continue;
     if (entry.customType === CONFIG_ENTRY_TYPE) {
+      hasConfig = true;
       lines.push(JSON.stringify({ type: "config", ...(entry.data as Record<string, unknown>) }));
     } else if (entry.customType === RUN_ENTRY_TYPE) {
       lines.push(JSON.stringify(entry.data));
     }
   }
 
-  if (lines.length === 0) return null;
+  // Runs without a config continue a log that started in another session: the on-disk log holds all of it.
+  if (!hasConfig) return null;
   return reconstructJsonlState(lines.join("\n"));
 }
 

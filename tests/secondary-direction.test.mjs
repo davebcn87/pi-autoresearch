@@ -27,3 +27,9 @@ test("resolveSecondaryDirection falls back to primary direction for ambiguous na
   assert.equal(resolveSecondaryDirection({ name: "custom_metric", unit: "" }, "higher"), "higher");
   assert.equal(resolveSecondaryDirection({ name: "custom_metric", unit: "" }, "lower"), "lower");
 });
+
+test("resolveSecondaryDirection reads the unit suffix when the extension has inferred the unit from it", () => {
+  for (const [name, unit] of [["total_ms", "ms"], ["p99_ms", "ms"], ["build_s", "s"], ["startup_sec", "s"], ["bundle_kb", "kb"], ["heap_mb", "mb"]]) {
+    assert.equal(resolveSecondaryDirection({ name, unit }, "higher"), "lower", name);
+  }
+});
