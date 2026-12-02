@@ -271,15 +271,8 @@ export const RunParams = Type.Object({
       Type.Object({
         path: Type.String({ description: "File to change, relative to the working directory." }),
         oldText: Type.String({
-          description:
-            "Exact text to replace; it must occur once in the file. With endText, only the first line(s) of the block to replace.",
+          description: "Exact text to replace; it must occur once in the file. Matched the way the edit tool matches.",
         }),
-        endText: Type.Optional(
-          Type.String({
-            description:
-              "Last line(s) of the block to replace, occurring once after oldText. Everything from oldText through endText is replaced, so a whole function can be rewritten without repeating its old body.",
-          })
-        ),
         newText: Type.String({ description: "Replacement text." }),
       }),
       {
@@ -2533,7 +2526,7 @@ function buildHistoryAnnotations(
     promptGuidelines: [
       "Use experiment_run for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
       "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
-      "Pass each experiment's code changes in experiment_run's `edits` instead of a separate edit call, so the change and its measurement take one call. Every non-keep reverts to the last kept code, so the next call's edits apply to that code. To rewrite a whole block, give its first line(s) as oldText and its last line(s) as endText.",
+      "Pass each experiment's code changes in experiment_run's `edits` instead of a separate edit call, so the change and its measurement take one call. Every non-keep reverts to the last kept code, so the next call's edits apply to that code. Edits to one file are all matched against the file as it is now, so they must not overlap.",
     ],
     annotations: {
       readOnlyHint: false,
@@ -2624,7 +2617,7 @@ function buildHistoryAnnotations(
       }
 
       const edits = Array.isArray(params.edits) ? (params.edits as AtomicEdit[]) : [];
-      const edited = applyAtomicEdits(workDir, edits);
+      const edited = await applyAtomicEdits(workDir, edits);
       if (!edited.ok) {
         return {
           content: [{
