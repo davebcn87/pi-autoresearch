@@ -65,28 +65,28 @@ function makeHarness({ cwd, contextTokens = 10_000, contextWindow = 1_000_000, o
   return { handlers, tools, ctx, execCalls };
 }
 
-test("run_experiment is the single experiment tool (no log_experiment) and defaults command to .auto/measure.sh", async () => {
+test("experiment_run is the single experiment tool (no log_experiment) and defaults command to .auto/measure.sh", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-unified-"));
   try {
     const h = makeHarness({ cwd });
     assert.equal(h.tools.has("log_experiment"), false);
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, h.ctx);
     const measurePath = join(cwd, ".auto/measure.sh");
     await writeFile(measurePath, "#!/usr/bin/env bash\nprintf 'METRIC tps=200\\nMETRIC p99_ms=12.5\\nMETRIC mem_mb=512\\n'\n");
     await chmod(measurePath, 0o755);
 
     // Omit command & optional learning fields -> defaults to ./.auto/measure.sh, logs baseline keep, and emits optional-feature hint.
-    const r1 = await h.tools.get("run_experiment").execute("r1", {
+    const r1 = await h.tools.get("experiment_run").execute("r1", {
       description: "baseline",
     }, undefined, undefined, h.ctx);
     assert.equal(r1.details.logged, true);
     assert.equal(r1.details.experiment.status, "keep");
     assert.equal(r1.details.experiment.metric, 200);
     assert.deepEqual(r1.details.experiment.metrics, { p99_ms: 12.5, mem_mb: 512 });
-    assert.match(r1.content[0].text, /💡 Tip: optional run_experiment params hypothesis/);
+    assert.match(r1.content[0].text, /💡 Tip: optional experiment_run params hypothesis/);
 
     // Tie without keep_on_tie -> discard; providing hypothesis + prev_learning suppresses hint and updates run #1's ASI.
-    const r2 = await h.tools.get("run_experiment").execute("r2", {
+    const r2 = await h.tools.get("experiment_run").execute("r2", {
       description: "tie without flag",
       hypothesis: "same perf",
       prev_learning: "baseline established at 200 tok/s",
@@ -97,7 +97,7 @@ test("run_experiment is the single experiment tool (no log_experiment) and defau
     assert.equal(logLines.find((e) => e.run === 1).asi.learning, "baseline established at 200 tok/s");
 
     // Tie WITH keep_on_tie -> keep.
-    const r3 = await h.tools.get("run_experiment").execute("r3", {
+    const r3 = await h.tools.get("experiment_run").execute("r3", {
       description: "simpler code same perf",
       hypothesis: "remove dead branch",
       prev_learning: "tie was discarded as expected",
@@ -128,11 +128,11 @@ test("incompatible output on passing benchmark reports error without logging or 
     await runRealExec("git", ["commit", "-m", "initial"], { cwd });
 
     const h = makeHarness({ cwd, onExec: runRealExec });
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
     await writeFile(join(cwd, "app.txt"), "edited-unlogged\n");
 
     // Passing command with wrong METRIC key -> NOT logged, code NOT committed or reverted.
-    const bad = await h.tools.get("run_experiment").execute("bad1", {
+    const bad = await h.tools.get("experiment_run").execute("bad1", {
       command: "printf 'METRIC wrong_name=123\\n'",
       description: "wrong metric format",
     }, undefined, undefined, h.ctx);
@@ -145,9 +145,10 @@ test("incompatible output on passing benchmark reports error without logging or 
     const logAfterBad = (await readFile(join(cwd, ".auto/log.jsonl"), "utf8")).trim().split("\n");
     assert.equal(logAfterBad.length, 1, "only config header should exist in log.jsonl");
 
-    // Crash (exit 1) -> DOES log as crash, reverts app.txt, and commits .auto/.
-    const crash = await h.tools.get("run_experiment").execute("crash1", {
-      command: "exit 1",
+    // Crash (exit 1) -> DOES log as crash, leaves app.txt intact (no destructive revert),
+    // commits .auto/, and prints full run log path + revert guidance.
+    const crash = await h.tools.get("experiment_run").execute("crash1", {
+      command: "echo 'boom trace' >&2; exit 1",
       description: "compile failure",
       hypothesis: "try new kernel",
     }, undefined, undefined, h.ctx);
@@ -155,7 +156,9 @@ test("incompatible output on passing benchmark reports error without logging or 
     assert.equal(crash.details.experiment.status, "crash");
     assert.equal(crash.details.experiment.metric, 0);
     assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v0\n");
-    assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
+    assert.match(crash.content[0].text, /reverted to the last kept code \(crash\)/);
+    assert.match(crash.content[0].text, /Full run log:/);
+    assert.match(crash.content[0].text, /boom trace/);
     const logAfterCrash = (await readFile(join(cwd, ".auto/log.jsonl"), "utf8")).trim().split("\n");
     assert.equal(logAfterCrash.length, 2, "config + crash entry should be logged");
   } finally {
@@ -179,18 +182,18 @@ test("computeConfidence measures marginal gain vs previous best, flagging tiny b
   assert.ok(cleanConf !== null && cleanConf >= 2.0, `expected big jump to be >=2.0x, got ${cleanConf}`);
 });
 
-test("run_experiment shows vs-best delta and omits 'likely real' confidence verdict on discards", async () => {
+test("experiment_run shows vs-best delta and omits 'likely real' confidence verdict on discards", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-vsbest-"));
   try {
     const h = makeHarness({ cwd });
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, h.ctx);
-    await h.tools.get("run_experiment").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "base" }, undefined, undefined, h.ctx);
-    await h.tools.get("run_experiment").execute("r2", { command: "printf 'METRIC tps=200\\n'", description: "big win" }, undefined, undefined, h.ctx);
-    const keepSmall = await h.tools.get("run_experiment").execute("r3", { command: "printf 'METRIC tps=202\\n'", description: "tiny bump" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "base" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r2", { command: "printf 'METRIC tps=200\\n'", description: "big win" }, undefined, undefined, h.ctx);
+    const keepSmall = await h.tools.get("experiment_run").execute("r3", { command: "printf 'METRIC tps=202\\n'", description: "tiny bump" }, undefined, undefined, h.ctx);
     assert.match(keepSmall.content[0].text, /\+1\.0% vs best/);
     assert.match(keepSmall.content[0].text, /\+102\.0% vs baseline/);
 
-    const disc = await h.tools.get("run_experiment").execute("r4", { command: "printf 'METRIC tps=150\\n'", description: "regression" }, undefined, undefined, h.ctx);
+    const disc = await h.tools.get("experiment_run").execute("r4", { command: "printf 'METRIC tps=150\\n'", description: "regression" }, undefined, undefined, h.ctx);
     assert.equal(disc.details.experiment.status, "discard");
     assert.match(disc.content[0].text, /-25\.7% vs best/);
     assert.doesNotMatch(disc.content[0].text, /likely real/);
@@ -204,13 +207,13 @@ test("context-window compaction triggers at default 70% and respects config over
   try {
     assert.equal(DEFAULT_COMPACT_AT_PERCENT, 70);
     const below = makeHarness({ cwd, contextTokens: 130_000, contextWindow: 200_000 });
-    await below.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, below.ctx);
-    await below.tools.get("run_experiment").execute("r0", { command: "printf 'METRIC tps=90\\n'", description: "below" }, undefined, undefined, below.ctx);
+    await below.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, below.ctx);
+    await below.tools.get("experiment_run").execute("r0", { command: "printf 'METRIC tps=90\\n'", description: "below" }, undefined, undefined, below.ctx);
     assert.equal(await below.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, below.ctx), undefined);
 
     const h = makeHarness({ cwd, contextTokens: 144_000, contextWindow: 200_000 });
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
-    await h.tools.get("run_experiment").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
 
     const turnEnd = await h.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, h.ctx);
     assert.equal(turnEnd?.continue, true);
@@ -218,11 +221,11 @@ test("context-window compaction triggers at default 70% and respects config over
     assert.equal(turnEnd?.entries[0]?.firstKeptEntryId, null);
 
     await writeFile(join(cwd, ".auto/config.json"), JSON.stringify({ compactAtPercent: false }));
-    await h.tools.get("run_experiment").execute("r2", { command: "printf 'METRIC tps=110\\n'", description: "second" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r2", { command: "printf 'METRIC tps=110\\n'", description: "second" }, undefined, undefined, h.ctx);
     assert.equal(await h.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, h.ctx), undefined);
 
     await writeFile(join(cwd, ".auto/config.json"), JSON.stringify({ compactAtTokens: 100_000 }));
-    await h.tools.get("run_experiment").execute("r3", { command: "printf 'METRIC tps=120\\n'", description: "third" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r3", { command: "printf 'METRIC tps=120\\n'", description: "third" }, undefined, undefined, h.ctx);
     const turnEnd3 = await h.handlers.get("turn_end")({ outcome: "completed", entries: [], continue: false, toolResults: [] }, h.ctx);
     assert.equal(turnEnd3?.entries[0]?.type, "compaction");
   } finally {
@@ -249,12 +252,12 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     await runRealExec("git", ["commit", "-m", "initial"], { cwd });
 
     const h = makeHarness({ cwd, onExec: runRealExec });
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
     await writeFile(join(cwd, ".auto/prompt.md"), "# Optimize app\n");
     await writeFile(join(cwd, "app.txt"), "v1\n");
 
     // 1. Keep: code commit has app.txt only; .auto commit checks in .auto/log.jsonl & prompt.md.
-    const keepRes = await h.tools.get("run_experiment").execute("k1", {
+    const keepRes = await h.tools.get("experiment_run").execute("k1", {
       command: "printf 'METRIC tps=100\\n'",
       description: "v1 improvement",
       hypothesis: "fast path",
@@ -263,28 +266,40 @@ test("real git repo commits .auto/ learnings on every run (keep and discard) whi
     const keepSha = keepRes.details.experiment.commit;
     const keepFiles = (await runRealExec("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", keepSha], { cwd })).stdout.trim().split("\n");
     assert.deepEqual(keepFiles, ["app.txt"]);
+    // Code branch stays 100% pure code commits (.auto/ is excluded in .git/info/exclude; log lives in Pi session tree)
     const headMsgAfterKeep = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
-    assert.match(headMsgAfterKeep, /^chore\(autoresearch\): #1 keep/);
+    assert.equal(headMsgAfterKeep, "v1 improvement");
     assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
 
-    // 2. Discard: revert code (including staged & untracked code), commit .auto/ learnings!
+    // 2. Discard: save the attempt (staged, unstaged and new files), return to the last kept code,
+    // zero git commits on the code branch.
     await writeFile(join(cwd, "app.txt"), "bad-code\n");
     await writeFile(join(cwd, "scratch.tmp"), "untracked\n");
     await runRealExec("git", ["add", "app.txt"], { cwd });
     await writeFile(join(cwd, ".auto/ideas.md"), "- learned why bad-code failed\n");
 
-    const discRes = await h.tools.get("run_experiment").execute("d1", {
+    const discRes = await h.tools.get("experiment_run").execute("d1", {
       command: "printf 'METRIC tps=50\\n'",
       description: "regressed",
       hypothesis: "bad idea",
     }, undefined, undefined, h.ctx);
     assert.equal(discRes.details.experiment.status, "discard");
     assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "v1\n");
-    const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
-    assert.match(headMsgAfterDiscard, /^chore\(autoresearch\): #2 discard/);
-    const discardFiles = (await runRealExec("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], { cwd })).stdout.trim().split("\n").sort();
-    assert.deepEqual(discardFiles, [".auto/ideas.md", ".auto/log.jsonl"]);
     assert.equal((await runRealExec("git", ["status", "--porcelain"], { cwd })).stdout.trim(), "");
+    assert.match(discRes.content[0].text, /reverted to the last kept code \(discard\)/);
+    assert.match(discRes.content[0].text, /Full run log:/);
+    const headMsgAfterDiscard = (await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim();
+    assert.equal(headMsgAfterDiscard, "v1 improvement");
+
+    // Nothing is lost: the command in the result brings the attempt's code back, and only its code.
+    const restore = /`(git cherry-pick -n [0-9a-f]{7})`/.exec(discRes.content[0].text)?.[1];
+    assert.ok(restore, "the discard names the command that restores the attempt");
+    const applied = await runRealExec("git", restore.split(" ").slice(1), { cwd });
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.equal(await readFile(join(cwd, "app.txt"), "utf8"), "bad-code\n");
+    assert.equal(await readFile(join(cwd, "scratch.tmp"), "utf8"), "untracked\n");
+    assert.equal(await readFile(join(cwd, ".auto/ideas.md"), "utf8"), "- learned why bad-code failed\n");
+    assert.equal((await runRealExec("git", ["log", "-1", "--format=%s"], { cwd })).stdout.trim(), "v1 improvement");
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -320,14 +335,14 @@ test("compaction keeps the turn that logged the experiment and skips mid-iterati
       { outcome: "completed", entries: [], continue: false, toolResults: [], messageEntryId },
       h.ctx,
     );
-    await h.tools.get("init_experiment").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, h.ctx);
 
-    await h.tools.get("run_experiment").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r1", { command: "printf 'METRIC tps=100\\n'", description: "first" }, undefined, undefined, h.ctx);
     const experimentTurn = await turnEnd("entry-of-experiment-turn");
     assert.equal(experimentTurn?.entries[0]?.type, "compaction");
     assert.equal(experimentTurn?.entries[0]?.firstKeptEntryId, "entry-of-experiment-turn");
 
-    await h.tools.get("run_experiment").execute("r2", { command: "printf 'METRIC tps=110\\n'", description: "second" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_run").execute("r2", { command: "printf 'METRIC tps=110\\n'", description: "second" }, undefined, undefined, h.ctx);
     assert.equal((await turnEnd("entry-of-second-experiment"))?.entries[0]?.type, "compaction");
     // Still over the limit, but this turn only edited files for the next idea.
     assert.equal(await turnEnd("entry-of-edit-turn"), undefined);
@@ -370,9 +385,9 @@ test("interrupting checks leaves the experiment's work and the log untouched", a
     const exec = interruptibleExec(cwd);
     await commitRepoWithSlowableChecks(cwd, exec);
     const h = makeHarness({ cwd, onExec: exec });
-    const run = (description, signal) => h.tools.get("run_experiment")
+    const run = (description, signal) => h.tools.get("experiment_run")
       .execute(description, { command: "printf 'METRIC ms=100\\n'", description }, signal, undefined, h.ctx);
-    await h.tools.get("init_experiment").execute("init", { name: "Abort", metric_name: "ms", direction: "lower" }, undefined, undefined, h.ctx);
+    await h.tools.get("experiment_init").execute("init", { name: "Abort", metric_name: "ms", direction: "lower" }, undefined, undefined, h.ctx);
     await run("baseline");
 
     await writeFile(join(cwd, "app.txt"), "uncommitted experiment\n");

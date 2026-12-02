@@ -83,6 +83,7 @@ After the script finishes, report to the user:
 
 ## Edge Cases
 
+- **Pareto frontier mode (multiple `autoresearch/frontier/run-*` branches)**: List `git branch --list 'autoresearch/frontier/*'` with each branch's objective values from `.auto/log.jsonl`, and ask the user which frontier specialist (or unified crossover commit) to finalize before grouping commits.
 - **Only 1 kept experiment**: One branch is fine — don't force splits.
 - **Overlapping files between groups**: The script fails with an error naming the file. Merge the overlapping groups and retry.
 - **Non-experiment commits** on the branch: Skip them — only process kept experiments from the jsonl.

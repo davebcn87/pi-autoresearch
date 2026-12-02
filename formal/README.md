@@ -15,6 +15,7 @@ The autoresearch loop keeps going on its own, so the bugs that hurt are bugs of 
 - **`index.ts`** is the shell. It reads facts where they live, hands `step` an event, and `perform`s the effects in one place. The tool loadout, the stopwatch and the widget follow from the state.
 - **`Loop.tla`** is the same machine written again in TLA+, with the same names, field for field.
 - **`LoopInPi.tla`** puts that machine inside Pi, a user and the session files. TLC tries every order of their steps and checks what the user is promised.
+- **`ExperimentLifecycle.tla`** models `experiment_run`, non-destructive git handling, durable `.auto/` logging, bounded overwriting temp logs, baseline/best monotonicity, and coaching-tip triggers (slow run, 2–4 streak `.auto/ideas.md`, 5+ streak reset + learnings), verified with TLC invariants and reachability witnesses.
 - **`tests/loop-model.test.mjs`** makes the model mean something for the code. TLC prints every row of the model's `Step` (each state, each event, the next state, the effects), and the test runs the real `step` on each one. A step the model does not take, or takes differently, fails with the state and the event.
 
 ## What is checked
@@ -51,7 +52,7 @@ Never weaken a promise to make a check pass. If the model and the code disagree,
 
 ## What the model leaves out
 
-- **What the experiments are.** Metrics, keep or discard, git: the model only knows that an experiment was logged, and whether a limit was reached.
+- **Continuous real-valued metrics and arbitrary diffs.** `ExperimentLifecycle.tla` models keep/discard/crash/checks_failed/format_error, non-destructive working-tree preservation, `.auto/` durability, bounded temp logs, baseline/best monotonicity, and coaching-tip streaks on a small finite metric domain.
 - **Real sizes.** It counts to 2 where the code counts to 200. A limit of 2 takes the same paths.
 - **A redirected `workingDir`** (`SameCwd = FALSE`), **navigating the session tree to before a recorded decision**, and **hook output**.
 - **Our picture of Pi can go out of date, and `pnpm test` will not notice.** `Loop.tla` cannot drift from the code: the row-by-row test fails the moment they disagree. `LoopInPi.tla` is different. It is what we believe about Pi 1.7, read from its `agent-session.js`, and nothing in this repository holds it to the real thing yet.

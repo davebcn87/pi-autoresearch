@@ -115,11 +115,13 @@ function witnesses(cfg) {
   return listed.replace(/\\\*/g, " ").split(/\s+/).filter(Boolean);
 }
 
-function checkLoopInPi(jar) {
-  const cfg = readFileSync(join(FORMAL_DIR, "LoopInPi.cfg"), "utf8");
-  const output = tlc(jar, "LoopInPi.tla", "LoopInPi.cfg");
-  if (!passed(output)) fail(`LoopInPi: ${violated(output) ?? "error"}`, output);
-  console.log(`ok      LoopInPi: ${statesFound(output)} states, every invariant holds`);
+function checkModelWithWitnesses(jar, name) {
+  const cfgFile = `${name}.cfg`;
+  const tlaFile = `${name}.tla`;
+  const cfg = readFileSync(join(FORMAL_DIR, cfgFile), "utf8");
+  const output = tlc(jar, tlaFile, cfgFile);
+  if (!passed(output)) fail(`${name}: ${violated(output) ?? "error"}`, output);
+  console.log(`ok      ${name}: ${statesFound(output)} states, every invariant holds`);
 
   const scratch = mkdtempSync(join(tmpdir(), "witness-"));
   try {
@@ -127,9 +129,9 @@ function checkLoopInPi(jar) {
     for (const witness of witnesses(cfg)) {
       const witnessCfg = join(scratch, `${witness}.cfg`);
       writeFileSync(witnessCfg, `${withoutInvariants}\nINVARIANT ${witness}\n`);
-      const reached = violated(tlc(jar, "LoopInPi.tla", witnessCfg)) === witness;
-      if (!reached) fail(`witness ${witness} is never reached: the model cannot get there`);
-      console.log(`ok      reaches ${witness.replace(/^Never/, "")}`);
+      const reached = violated(tlc(jar, tlaFile, witnessCfg)) === witness;
+      if (!reached) fail(`${name}: witness ${witness} is never reached: the model cannot get there`);
+      console.log(`ok      ${name} reaches ${witness.replace(/^Never/, "")}`);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -138,4 +140,7 @@ function checkLoopInPi(jar) {
 
 const jar = await tlcJar();
 saveTable(jar);
-if (!process.argv.includes("--table")) checkLoopInPi(jar);
+if (!process.argv.includes("--table")) {
+  checkModelWithWitnesses(jar, "LoopInPi");
+  checkModelWithWitnesses(jar, "ExperimentLifecycle");
+}
