@@ -494,9 +494,9 @@
 
     <!-- 4. The frontier in the loop: branches and the cross -->
     <h2>In the loop, the frontier is made of branches</h2>
-    <p>Tell the agent which numbers matter and have <code>.auto/measure.sh</code> print a <code>METRIC</code> line for each. The agent registers them through <code>experiment_init</code> as equal <code>objectives</code>.</p>
+    <p>Tell the agent which numbers matter and have <code>.auto/measure.sh</code> print a <code>METRIC</code> line for each. The agent registers them through <code>experiment_set</code> as equal <code>objectives</code>.</p>
     <p>Set the strategy to <code>pareto</code>, at the start or mid-run, and the loop keeps every run that no other run beats on all goals at once: the frontier. Each kept frontier run gets its own branch, <code>autoresearch/frontier/run-N</code>. When a later run beats it across every goal, that branch is pruned and the commit stays in history.</p>
-    <p>When two branches are each best at a different goal, Pi names them and hands the agent the <code>git diff</code> between them. Two specialists become the raw material for one commit that's good at both.</p>
+    <p>When two branches are each best at a different goal, Pi names them and hands the agent the <code>git diff</code> between them. The agent uses that diff to write one commit that's good at both.</p>
 
     <figure class="reveal" id="frontier-figure">
       <div class="term-frame">
@@ -548,7 +548,7 @@
         <div class="term-frame">
           <div class="term-chrome">
             <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="term-title" id="pick-title">experiment_run — keep</span>
+            <span class="term-title" id="pick-title">experiment — keep</span>
             <span class="term-controls"><span class="term-shell" id="pick-aside">code committed</span></span>
           </div>
           <pre class="term-screen" id="pick-screen" aria-live="polite"></pre>
@@ -556,11 +556,11 @@
       </figure>
     </div>
 
-    <p class="note"><strong>Want a hard limit?</strong> Set a regression floor in <code>/autoresearch config</code> and no goal may fall more than 5, 10, 15 or 20% below baseline, whatever the balance says. <strong>Noisy benchmark?</strong> Give a goal a <code>min_delta_percent</code> so jitter can't pass for progress.</p>
+    <p class="note"><strong>For a hard limit,</strong> set a regression floor in <code>/autoresearch config</code>: no goal may fall more than 5, 10, 15 or 20% below baseline, whatever the balance says. <strong>For a noisy benchmark,</strong> give a goal a <code>min_delta_percent</code> so jitter can't pass for progress.</p>
 
     <!-- 6. Re-weighting without restarting -->
     <h2>Change your mind mid-run</h2>
-    <p>Halfway through, you decide a single request matters more. Open <code>/autoresearch config</code>, raise its weight, and the next run is judged by the new balance. No restart, no new baseline. The same screen switches between the knee and the frontier, flips a goal's direction, and promotes a metric you were only watching into a goal.</p>
+    <p>Halfway through, you decide a single request matters more. Open <code>/autoresearch config</code>, raise its weight, and the next run is judged by the new balance, without a restart or a new baseline. The same screen switches between the knee and the frontier, flips a goal's direction, and promotes a metric you were only watching into a goal.</p>
 
     <div class="choice-lab reveal" id="config-lab">
       <ul class="rules" aria-label="Config settings — select one to preview the widget">
@@ -581,7 +581,7 @@
         <li>
           <button class="rule-btn" type="button" data-preset="frontier" style="--accent: var(--cyan)" aria-pressed="false">
             <span class="verdict setting">frontier</span>
-            <span class="rule-desc">No single winner. Both specialists stay, each on its own branch.</span>
+            <span class="rule-desc">Both specialists stay, each on its own branch.</span>
             <span class="rule-hint">preview</span>
           </button>
         </li>
@@ -596,7 +596,7 @@
           </div>
           <pre class="term-screen" id="config-screen" aria-live="polite"></pre>
         </div>
-        <figcaption>The same three kept runs each time. Only the balance changes.</figcaption>
+        <figcaption>All three views show the same three kept runs under a different balance.</figcaption>
       </figure>
     </div>
 
@@ -661,13 +661,14 @@
       </table>
     </div>
     <p class="bench-foot">We measured this on one NVIDIA DGX Station GB300 running DeepSeek-V4.1-Flash, with <code>ds serve</code> at commit <code>da59dae</code>; <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/README.md#measured-performance-ds-serve-vs-native-vllm-on-gb300">full table and method</a>. Four at once and accuracy come from a 200-question MMLU-Pro run; the other rows come from a Pi coding-agent benchmark on which both engines passed every grader test. This is one engine's result, not a controlled test of the release: other tools helped write it, and v2.2 is the loop it was tuned with.</p>
-    <p>Cold prefill still belongs to vLLM.</p>
+    <p><code>ds serve</code> is still 4–10% slower than vLLM at cold prefill.</p>
 
     <!-- 8. The rest of v2.1 and v2.2 -->
     <h2>Also in v2.2</h2>
-    <p>Five smaller changes ship with it:</p>
+    <p>Six smaller changes ship with it:</p>
     <ul class="checklist reveal">
       <li><b>Failed attempts are saved</b><span>Every discard, crash and failed check ends on the last kept code, so the next run measures only its own change. The attempt is saved under a git ref first, the result prints the <code>git cherry-pick</code> that brings it back, and the full output goes to a log file.</span></li>
+      <li><b>Bad runs can be set aside</b><span>The agent can mark a run as ignored, with a reason, when the benchmark was broken or the number was noise. It stops counting toward the baseline, the best result and the frontier, stays in the log, and can be brought back.</span></li>
       <li><b>The log lives in Pi</b><span>Every run is recorded in Pi's session tree, so <code>/tree</code> and <code>/fork</code> rewind and branch your experiment history along with the conversation.</span></li>
       <li><b>Git history is only code</b><span><code>.auto/</code> is excluded from git for you. A kept run is one clean commit, and nothing else lands on your branch.</span></li>
       <li><b>Tips when they apply</b><span>Coaching is situational and throttled: a benchmark past five minutes, crashes that repeat, a kept run that cost a secondary metric 5% or more.</span></li>
@@ -676,10 +677,11 @@
 
     <!-- 9. Upgrade checklist -->
     <h2>Before you upgrade</h2>
-    <p>Three things change if you're coming from v2.0:</p>
+    <p>Four things change if you're coming from v2.0:</p>
     <ul class="checklist reveal">
-      <li><b>Tools are renamed</b><span><code>init_experiment</code> and <code>run_experiment</code> are now <code>experiment_init</code> and <code>experiment_run</code>. Update any <code>.auto/prompt.md</code>, skill or hook that names them. The reserved <code>TIMING</code> span is <code>experiment_run</code> too.</span></li>
+      <li><b>Tools are renamed</b><span><code>init_experiment</code> and <code>run_experiment</code> are now <code>experiment_set</code> and <code>experiment</code>. Update any <code>.auto/prompt.md</code>, skill or hook that names them. The reserved <code>TIMING</code> span is <code>experiment</code> too.</span></li>
       <li><b><code>.auto/</code> leaves git</b><span>It goes into <code>.git/info/exclude</code> and is no longer committed. Sessions started on v2.0 still load from <code>.auto/log.jsonl</code>.</span></li>
+      <li><b>Sessions start only when you ask</b><span>Opening Pi in a folder that has <code>.auto/</code> no longer turns autoresearch on. Run <code>/autoresearch resume</code> to pick up where you left off, with the same baseline, history and settings.</span></li>
       <li><b>One <code>METRIC</code> per goal</b><span>With two or more goals, <code>.auto/measure.sh</code> must print every one. A higher-is-better goal at zero is rejected as a broken benchmark.</span></li>
     </ul>
 
