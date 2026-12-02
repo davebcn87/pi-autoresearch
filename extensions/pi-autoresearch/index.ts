@@ -2533,7 +2533,7 @@ function buildHistoryAnnotations(
     promptGuidelines: [
       "Use experiment_run for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
       "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
-      "Pass each experiment's code changes in experiment_run's `edits` instead of a separate edit call, so the change and its measurement take one call. To rewrite a whole block, give its first line(s) as oldText and its last line(s) as endText.",
+      "Pass each experiment's code changes in experiment_run's `edits` instead of a separate edit call, so the change and its measurement take one call. Every non-keep reverts to the last kept code, so the next call's edits apply to that code. To rewrite a whole block, give its first line(s) as oldText and its last line(s) as endText.",
     ],
     annotations: {
       readOnlyHint: false,

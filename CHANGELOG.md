@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`experiment_run` takes the code change itself.** Pass `edits` (`path`, `oldText`, `newText`, and `endText` to replace a whole block without repeating it) and the change is applied and measured in one call instead of an edit call followed by a run. All edits apply or none do: if one does not match, nothing is written and the benchmark does not run. Matching is exact apart from trailing whitespace, and text that occurs twice is refused.
+
 ## [2.2.0] - 2026-11-30
 
 ### Breaking Changes
