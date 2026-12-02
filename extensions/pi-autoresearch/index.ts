@@ -4223,7 +4223,8 @@ function buildHistoryAnnotations(
         aborting: isAborting(ctx),
         resume,
         resumable: playbook || hasSessionLog(ctx),
-        playbook,
+        // Never send /skill:autoresearch-create on explicit `resume` — even if .auto/prompt.md is absent.
+        playbook: resume ? true : playbook,
         goal: resume || command === "on" ? "" : trimmedArgs,
       });
     },
