@@ -55,7 +55,7 @@ export class TimingCollector {
     const match = /^TIMING (start|end) ([a-zA-Z0-9_.:/-]{1,80})(?: (\d+(?:\.\d+)?))?$/.exec(line);
     if (!match) { this.warn("Ignored malformed TIMING marker"); return; }
     const [, event, name, timestamp] = match;
-    if (["experiment_run", "run_experiment", "checks", "agent/other"].includes(name)) {
+    if (["experiment", "experiment_run", "run_experiment", "checks", "agent/other"].includes(name)) {
       this.warn(`Reserved TIMING span name: ${name}`); return;
     }
     const at = timestamp === undefined ? now : Number(timestamp);
@@ -112,7 +112,7 @@ export function summarizeTiming(spans: TimingSpan[], loopStart?: number, loopEnd
   const longest = [...phases.entries()].sort((a, b) => b[1] - a[1])[0];
   return {
     ...(hasLoop ? { loopSeconds: (loopEnd! - loopStart!) / 1000 } : {}),
-    runSeconds: seconds("experiment_run") || seconds("run_experiment"), checksSeconds: seconds("checks"), spans,
+    runSeconds: seconds("experiment") || seconds("experiment_run") || seconds("run_experiment"), checksSeconds: seconds("checks"), spans,
     ...(longest ? { longest: { name: longest[0], seconds: longest[1] } } : {}),
   };
 }

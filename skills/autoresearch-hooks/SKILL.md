@@ -10,7 +10,7 @@ Optional scripts that run at iteration boundaries in an autoresearch session. Tw
 ```
 .auto/hooks/
   before.sh    # fires before each iteration (prospective)
-  after.sh     # fires after each logged experiment_run (retrospective)
+  after.sh     # fires after each logged experiment (retrospective)
 ```
 
 Both files are optional. Files without the executable bit are silently ignored.
@@ -56,7 +56,7 @@ One JSON line. Parse with `jq`. Realistic example:
 | `session.direction`       | `"lower"` or `"higher"` — which end of the scale wins.              |
 | `session.baseline_metric` | First run of the current segment. `null` until one run exists.      |
 | `session.best_metric`     | Optimal metric across **kept** runs only. `null` until one is kept. |
-| `session.goal`            | The session name set by `experiment_init`.                          |
+| `session.goal`            | The session name set by `experiment_set`.                          |
 | `session.run_count`       | Total runs logged so far (any status).                              |
 
 ### Stdin — `after.sh`

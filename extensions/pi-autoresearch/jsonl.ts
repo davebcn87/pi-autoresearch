@@ -37,6 +37,8 @@ export interface ReconstructedRun {
   metricName?: string;
   metricUnit?: string;
   direction?: "lower" | "higher";
+  ignored?: boolean;
+  ignoreReason?: string;
 }
 
 export interface ReconstructedJsonlState {
@@ -50,19 +52,19 @@ export interface ReconstructedJsonlState {
   secondaryMetrics: ReconstructedMetricDef[];
 }
 
-/** The first kept, finite measurement is the baseline; failures never are. */
-export function firstSuccessfulRun<T extends { segment: number; status: string; metric: number }>(
+/** The first non-ignored kept, finite measurement is the baseline; failures never are. */
+export function firstSuccessfulRun<T extends { segment: number; status: string; metric: number; ignored?: boolean }>(
   runs: readonly T[],
   segment: number,
 ): T | undefined {
-  return runs.find((run) => run.segment === segment && run.status === "keep" && Number.isFinite(run.metric));
+  return runs.find((run) => !run.ignored && run.segment === segment && run.status === "keep" && Number.isFinite(run.metric));
 }
 
 /** Compare resets only when metric identity, unit and direction still agree. */
-export function firstComparableBaseline<T extends { status: string; metric: number; segment: number; metricName?: string; metricUnit?: string; direction?: string }>(
+export function firstComparableBaseline<T extends { status: string; metric: number; segment: number; ignored?: boolean; metricName?: string; metricUnit?: string; direction?: string }>(
   runs: readonly T[], metricName: string, metricUnit: string, direction: string,
 ): T | undefined {
-  return runs.find((run) => run.status === "keep" && Number.isFinite(run.metric) &&
+  return runs.find((run) => !run.ignored && run.status === "keep" && Number.isFinite(run.metric) &&
     run.metricName === metricName && run.metricUnit === metricUnit && run.direction === direction);
 }
 
@@ -221,6 +223,22 @@ export function reconstructJsonlState(jsonlContent: string): ReconstructedJsonlS
       updateConfig(state, entry);
       segment = nextSegment(state, segment);
       state.currentSegment = segment;
+      continue;
+    }
+    if (entry.type === "ignore" && typeof entry.run === "number") {
+      const target = state.results.find((r) => r.run === entry.run);
+      if (target) {
+        target.ignored = true;
+        target.ignoreReason = typeof entry.reason === "string" ? entry.reason : undefined;
+      }
+      continue;
+    }
+    if (entry.type === "unignore" && typeof entry.run === "number") {
+      const target = state.results.find((r) => r.run === entry.run);
+      if (target) {
+        target.ignored = false;
+        target.ignoreReason = undefined;
+      }
       continue;
     }
 

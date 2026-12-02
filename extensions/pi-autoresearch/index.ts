@@ -5,8 +5,8 @@
  * Domain-specific behavior comes from skills (what command to run, what to optimize).
  *
  * Provides:
- * - `experiment_init` tool — configures session objective, metric, unit, and direction
- * - `experiment_run` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (and on non-keep saves the attempt and reverts to the last kept code), and persists .auto/ learnings
+ * - `experiment_set` tool — configures session objective, metric, unit, and direction
+ * - `experiment` tool — runs benchmark + checks, parses METRIC/TIMING, auto-decides keep/discard/crash/checks_failed, auto-commits on keep (and on non-keep saves the attempt and reverts to the last kept code), and persists .auto/ learnings
  * - Status widget showing experiment count + best metric + loop timing
  * - Fullscreen dashboard overlay via /autoresearch dashboard (opt-in shortcuts available)
  * - Adds autoresearch guidance via before_agent_start systemPromptOptions.sections (cache-safe)
@@ -75,6 +75,7 @@ import {
 } from "./tips.ts";
 import {
   CONFIG_ENTRY_TYPE,
+  IGNORE_ENTRY_TYPE,
   RUN_ENTRY_TYPE,
   ensureAutoGitExcluded,
   reconstructFromSessionBranch,
@@ -126,6 +127,8 @@ interface ExperimentResult {
   metricName?: string;
   metricUnit?: string;
   direction?: "lower" | "higher";
+  ignored?: boolean;
+  ignoreReason?: string;
 }
 
 interface MetricDef {
@@ -150,7 +153,7 @@ interface ExperimentState {
   /** Definitions for secondary metrics (order preserved) */
   secondaryMetrics: MetricDef[];
   name: string | null;
-  /** Current segment index (incremented on each experiment_init) */
+  /** Current segment index (incremented on each experiment_set) */
   currentSegment: number;
   /** Maximum number of experiments before auto-stopping. null = unlimited. */
   maxExperiments: number | null;
@@ -318,18 +321,28 @@ export const RunParams = Type.Object({
 });
 
 const InitParams = Type.Object({
-  name: Type.String({
-    description:
-      'Human-readable name for this experiment session (e.g. "Optimizing liquid for fastest execution and parsing")',
-  }),
-  metric_name: Type.String({
-    description:
-      'Display name for the primary metric (e.g. "total_µs", "bundle_kb", "val_bpb"). Shown in dashboard headers.',
-  }),
+  mode: Type.Optional(
+    StringEnum(["on", "paused", "off"] as const, {
+      description:
+        'Optional lifecycle transition: "on" (start/resume autonomous loop), "paused" (pause continuation while keeping tools available), or "off" (stop session).',
+    })
+  ),
+  name: Type.Optional(
+    Type.String({
+      description:
+        'Human-readable name for this experiment session (e.g. "Optimizing liquid for fastest execution and parsing")',
+    })
+  ),
+  metric_name: Type.Optional(
+    Type.String({
+      description:
+        'Primary metric name for single-metric mode (e.g. "total_µs", "bundle_kb", "val_bpb"). Optional when using `objectives` or patching an existing session.',
+    })
+  ),
   metric_unit: Type.Optional(
     Type.String({
       description:
-        'Unit for the primary metric. Use "µs", "ms", "s", "kb", "mb", or "" for unitless. Affects number formatting. Default: ""',
+        'Unit for the primary metric. Use "µs", "ms", "s", "kb", "mb", or "" for unitless. Default: ""',
     })
   ),
   direction: Type.Optional(
@@ -348,7 +361,7 @@ const InitParams = Type.Object({
         }),
         weight: Type.Optional(
           Type.Number({
-            description: "Optional relative importance weight in geomean knee mode (default: 1.0).",
+            description: "Relative importance weight (0 = monitor-only, >0 = active objective; default: 1.0).",
           })
         ),
         min_delta_percent: Type.Optional(
@@ -360,14 +373,52 @@ const InitParams = Type.Object({
       }),
       {
         description:
-          "Optional list of 2+ co-equal objectives for multi-objective mode (default strategy: weighted geo-mean Pareto knee; live-configurable via /autoresearch config).",
+          "Unified metric/objective definitions (1 active = single-metric; 2+ active = multi-objective).",
       }
     )
   ),
   strategy: Type.Optional(
     StringEnum(["geomean", "pareto"] as const, {
       description:
-        'Selection strategy for 2+ objectives: "geomean" (weighted geometric-mean Pareto knee, default) or "pareto" (full non-dominated frontier with git branches). Can be changed mid-run via /autoresearch config.',
+        'Selection strategy for 2+ objectives: "geomean" (weighted geometric-mean Pareto knee, default) or "pareto" (full non-dominated frontier with git branches).',
+    })
+  ),
+  max_regression_percent: Type.Optional(
+    Type.Union([Type.Number({ minimum: 0 }), Type.Null()], {
+      description: "Optional max regression % floor per objective in geomean mode (null = disabled).",
+    })
+  ),
+  reset_baseline: Type.Optional(
+    Type.Boolean({
+      description: "Start a new baseline segment (use when changing benchmark/workload).",
+    })
+  ),
+  max_iterations: Type.Optional(
+    Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
+      description: "Optional maximum experiments before auto-pausing (null = unlimited).",
+    })
+  ),
+  time_goal_seconds: Type.Optional(
+    Type.Number({
+      minimum: 1,
+      description: "Target wall time per experiment in seconds (default: 300).",
+    })
+  ),
+  ignore_runs: Type.Optional(
+    Type.Array(
+      Type.Object({
+        run: Type.Integer({ minimum: 1, description: "1-based run number to mark as ignored" }),
+        reason: Type.String({ description: "Required reason (e.g. broken harness, jitter, overfit)" }),
+      }),
+      {
+        description:
+          "Mark broken/noisy/overfit prior runs as ignored (excluded from baseline/best/frontier/confidence while preserved in the audit log). Use sparingly.",
+      }
+    )
+  ),
+  unignore_runs: Type.Optional(
+    Type.Array(Type.Integer({ minimum: 1 }), {
+      description: "Re-include previously ignored run numbers.",
     })
   ),
 });
@@ -770,7 +821,7 @@ function findBestMetric(
   direction: "lower" | "higher",
 ): number | null {
   const kept = currentResults(results, segment)
-    .filter((r) => r.status === "keep")
+    .filter((r) => !r.ignored && r.status === "keep")
     .map((r) => r.metric);
   if (kept.length === 0) return null;
   return direction === "lower" ? Math.min(...kept) : Math.max(...kept);
@@ -1063,7 +1114,7 @@ function buildParetoCandidates(
   const out: CandidatePoint[] = [];
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
-    if (r.segment !== segment || r.status !== "keep") continue;
+    if (r.ignored || r.segment !== segment || r.status !== "keep") continue;
     out.push({
       run: i + 1,
       commit: r.commit,
@@ -1640,7 +1691,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
   // What follows from the state rather than from any one transition: the tool
   // loadout, the iteration stopwatch and the widget.
-  // Keep experiment_init & experiment_run available while paused (phase !== "off")
+  // Keep experiment_set & experiment available while paused (phase !== "off")
   // so the user can interactively run a manual check or tweak config without
   // resuming the autonomous loop; only hide tools when phase === "off".
   const reconcile = (ctx: ExtensionContext, before: loop.State, event: loop.Event): void => {
@@ -1724,7 +1775,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   };
 
   const REPAIR_TURN_MESSAGE =
-    "Autoresearch mode is now active; experiment_init and experiment_run are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call experiment_init and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.";
+    "Autoresearch mode is now active; experiment_set and experiment are available. Use these tools, not manual shell/log substitutes. If no tool-managed config exists, call experiment_set and measure a fresh baseline. Preserve existing work and history; do not invent historical tool runs.";
 
   // `continue` and `repair_turn` are performed here: Pi takes them as the
   // return value of the boundary handler the event came from.
@@ -1939,7 +1990,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       for (const entry of ctx.sessionManager.getBranch()) {
         if (entry.type !== "message") continue;
         const msg = entry.message;
-        if (msg.role !== "toolResult" || (msg.toolName !== "experiment_run" && msg.toolName !== "log_experiment"))
+        if (msg.role !== "toolResult" || (msg.toolName !== "experiment" && msg.toolName !== "log_experiment"))
           continue;
         const details = msg.details as { state?: ExperimentState } | undefined;
         if (details?.state) {
@@ -2051,7 +2102,7 @@ function buildHistoryAnnotations(
       if (!runtime.benchmark) {
         ctx.ui.setWidget("autoresearch", [runtime.state.name
           ? `🔬 autoresearch: ${runtime.state.name} — awaiting first successful baseline`
-          : "🔬 autoresearch active — initialize the experiment now with experiment_init"]);
+          : "🔬 autoresearch active — initialize the experiment now with experiment_set"]);
         return;
       }
 
@@ -2297,13 +2348,13 @@ function buildHistoryAnnotations(
     const extra =
       "## Autoresearch Mode (ACTIVE)" +
       "\nYou are in autoresearch mode. Optimize your metric(s) through an autonomous experiment loop." +
-      "\nCall experiment_init as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment_run for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and on non-keep saves the attempt under a git ref and reverts to the last kept code, so every run starts clean. NEVER STOP until interrupted." +
+      "\nCall experiment_set as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and on non-keep saves the attempt under a git ref and reverts to the last kept code, so every run starts clean. NEVER STOP until interrupted." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
       `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed and revert like a discard.` +
       `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
       "\nSession files under `.auto/` are auto-excluded in `.git/info/exclude` so code branches stay pure and switching Pareto frontier branches never rewinds your Pi session log." +
       `\n${BENCHMARK_GUARDRAIL}` +
-      "\nIf the user sends a message while an experiment is running, let experiment_run finish first, then address their message.";
+      "\nIf the user sends a message while an experiment is running, let experiment finish first, then address their message.";
 
     if (sections) {
       sections.autoresearch = extra;
@@ -2316,21 +2367,21 @@ function buildHistoryAnnotations(
   });
 
   // -----------------------------------------------------------------------
-  // experiment_init tool — one-time setup
+  // experiment_set tool — one-time setup
   // -----------------------------------------------------------------------
 
   registerGatedTool({
-    name: "experiment_init",
+    name: "experiment_set",
     executionMode: "sequential",
     label: "Init Experiment",
     description:
-      "Initialize the experiment session. Call once before the first experiment_run to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
+      "Initialize the experiment session. Call once before the first experiment to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
     promptSnippet:
       "Initialize experiment session (name, metric or Pareto objectives[]). Call once before first run.",
     promptGuidelines: [
-      "Call experiment_init exactly once at the start of an autoresearch session, before the first experiment_run.",
+      "Call experiment_set exactly once at the start of an autoresearch session, before the first experiment.",
       "Use `objectives` (2+ metrics with optional `min_delta_percent`) when optimizing co-equal tradeoffs (e.g. throughput + latency) to maintain a Pareto frontier.",
-      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call experiment_init again unless the target changes.",
+      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call experiment_set again unless the target changes.",
     ],
     annotations: {
       readOnlyHint: false,
@@ -2353,108 +2404,197 @@ function buildHistoryAnnotations(
         };
       }
 
-      const isReinit = state.results.length > 0;
+      const workDir = resolveWorkDir(ctx.cwd);
+      ensureAutoGitExcluded(workDir, AUTO_DIR);
+      const changes: string[] = [];
 
-      state.name = params.name;
-      const normalizedObjectives: ObjectiveDef[] = Array.isArray(params.objectives) && params.objectives.length >= 2
-        ? params.objectives.map((o) => ({
-            name: o.name.trim(),
-            unit: o.unit ?? "",
-            direction: o.direction === "higher" ? "higher" : "lower",
-            ...(typeof o.weight === "number" && Number.isFinite(o.weight) && o.weight > 0
-              ? { weight: o.weight }
-              : {}),
-            ...(typeof o.min_delta_percent === "number" && o.min_delta_percent > 0
-              ? { minDeltaPercent: o.min_delta_percent }
-              : {}),
-          }))
-        : [];
-      state.objectives = normalizedObjectives;
-      state.selectionStrategy = params.strategy === "pareto" ? "pareto" : "geomean";
-      if (params.strategy === "pareto" || params.strategy === "geomean") {
+      // 1. Apply ignore_runs / unignore_runs (audit-preserving log hygiene)
+      const jsonlPath = autoresearchJsonlPath(workDir);
+      const appendLogEntry = (customType: string, payload: Record<string, unknown>) => {
+        pi.appendEntry(customType, payload);
         try {
-          writeConfigPatch(ctx.cwd, { selectionStrategy: state.selectionStrategy });
+          ensureParentDir(jsonlPath);
+          fs.appendFileSync(jsonlPath, JSON.stringify(payload) + "\n");
+        } catch {
+          // best-effort mirror
+        }
+      };
+
+      if (Array.isArray(params.ignore_runs) && params.ignore_runs.length > 0) {
+        for (const item of params.ignore_runs) {
+          const target = state.results[item.run - 1];
+          if (target) {
+            target.ignored = true;
+            target.ignoreReason = item.reason;
+          }
+          appendLogEntry(IGNORE_ENTRY_TYPE, { type: "ignore", run: item.run, reason: item.reason });
+          changes.push(`ignored #${item.run} (${item.reason})`);
+        }
+      }
+      if (Array.isArray(params.unignore_runs) && params.unignore_runs.length > 0) {
+        for (const runNum of params.unignore_runs) {
+          const target = state.results[runNum - 1];
+          if (target) {
+            target.ignored = false;
+            target.ignoreReason = undefined;
+          }
+          appendLogEntry(IGNORE_ENTRY_TYPE, { type: "unignore", run: runNum });
+          changes.push(`unignored #${runNum}`);
+        }
+      }
+
+      // 2. Patch live config fields (.auto/config.json)
+      const cfgPatch: Partial<AutoresearchConfig> = {};
+      if (params.strategy === "pareto" || params.strategy === "geomean") {
+        state.selectionStrategy = params.strategy;
+        cfgPatch.selectionStrategy = params.strategy;
+        changes.push(`strategy=${params.strategy}`);
+      }
+      if (params.max_regression_percent !== undefined) {
+        state.maxRegressionPercent = params.max_regression_percent;
+        cfgPatch.maxRegressionPercent = params.max_regression_percent;
+        changes.push(`max_regression_percent=${params.max_regression_percent ?? "off"}`);
+      }
+      if (params.max_iterations !== undefined) {
+        state.maxExperiments = params.max_iterations;
+        cfgPatch.maxIterations = params.max_iterations === null ? undefined : params.max_iterations;
+        changes.push(`max_iterations=${params.max_iterations ?? "unlimited"}`);
+      }
+      if (typeof params.time_goal_seconds === "number" && params.time_goal_seconds > 0) {
+        cfgPatch.experimentTimeGoalSeconds = params.time_goal_seconds;
+        changes.push(`time_goal_seconds=${params.time_goal_seconds}`);
+      }
+      if (Object.keys(cfgPatch).length > 0) {
+        try {
+          writeConfigPatch(ctx.cwd, cfgPatch);
         } catch {
           // best-effort persist
         }
       }
-      state.metricName = normalizedObjectives[0]?.name ?? params.metric_name;
-      state.metricUnit = normalizedObjectives[0]?.unit ?? (params.metric_unit ?? "");
-      if (normalizedObjectives[0]) {
-        state.bestDirection = normalizedObjectives[0].direction;
-      } else if (params.direction === "lower" || params.direction === "higher") {
-        state.bestDirection = params.direction;
-      }
-      // Start a new segment — keep history for dashboard, but reset baseline tracking.
-      // Old results remain accessible (filtered by segment in rendering).
-      if (isReinit) {
-        state.currentSegment++;
-      }
-      state.bestMetric = null;
-      state.secondaryMetrics = normalizedObjectives.slice(1).map((o) => ({
-        name: o.name,
-        unit: o.unit ?? "",
-        direction: o.direction,
-      }));
-      state.confidence = null;
 
-      // Read config limits from config file (config always in ctx.cwd)
-      refreshConfigLimits(ctx.cwd, state);
+      // 3. Configure/update session name, primary metric, or unified objectives[]
+      const hasConfigUpdate =
+        params.name !== undefined ||
+        params.metric_name !== undefined ||
+        params.objectives !== undefined ||
+        params.reset_baseline === true;
 
-      // Persist config to Pi's native session tree (primary source of truth),
-      // exclude .auto/ in .git/info/exclude, and write a gitignored .auto/log.jsonl mirror.
-      const workDir = resolveWorkDir(ctx.cwd);
-      ensureAutoGitExcluded(workDir, AUTO_DIR);
-      const configPayload: Record<string, unknown> = {
-        name: state.name,
-        metricName: state.metricName,
-        metricUnit: state.metricUnit,
-        bestDirection: state.bestDirection,
-      };
-      if (state.objectives.length >= 2) {
-        configPayload.objectives = state.objectives;
-      }
-      pi.appendEntry(CONFIG_ENTRY_TYPE, configPayload);
-      try {
-        const jsonlPath = autoresearchJsonlPath(workDir);
-        ensureParentDir(jsonlPath);
-        const config = JSON.stringify({ type: "config", ...configPayload });
-        if (fs.existsSync(jsonlPath)) {
-          fs.appendFileSync(jsonlPath, config + "\n");
+      const isReinit =
+        params.reset_baseline === true ||
+        (state.results.length > 0 &&
+          (params.metric_name !== undefined || params.objectives !== undefined) &&
+          params.mode === undefined &&
+          !params.ignore_runs?.length &&
+          !params.unignore_runs?.length);
+
+      if (hasConfigUpdate) {
+        if (params.name !== undefined) state.name = params.name;
+        if (Array.isArray(params.objectives) && params.objectives.length > 0) {
+          const allDefs: ObjectiveDef[] = params.objectives.map((o) => ({
+            name: o.name.trim(),
+            unit: o.unit ?? "",
+            direction: o.direction === "higher" ? "higher" : "lower",
+            weight: typeof o.weight === "number" && Number.isFinite(o.weight) ? o.weight : 1,
+            ...(typeof o.min_delta_percent === "number" && o.min_delta_percent > 0
+              ? { minDeltaPercent: o.min_delta_percent }
+              : {}),
+          }));
+          const active = allDefs.filter((o) => (o.weight ?? 1) > 0);
+          state.objectives = active.length >= 2 ? active : [];
+          const lead = active[0] ?? allDefs[0];
+          state.metricName = lead.name;
+          state.metricUnit = lead.unit ?? "";
+          state.bestDirection = lead.direction;
+          state.secondaryMetrics = allDefs
+            .filter((o) => o.name !== lead.name)
+            .map((o) => ({ name: o.name, unit: o.unit ?? "", direction: o.direction }));
         } else {
-          fs.writeFileSync(jsonlPath, config + "\n");
+          if (params.metric_name !== undefined) {
+            state.objectives = [];
+            state.metricName = params.metric_name;
+          }
+          if (params.metric_unit !== undefined) state.metricUnit = params.metric_unit;
+          if (params.direction === "lower" || params.direction === "higher") {
+            state.bestDirection = params.direction;
+          }
         }
-        broadcastDashboardUpdate(workDir);
-      } catch (e) {
-        return {
-          content: [{
-            type: "text",
-            text: `⚠️ Failed to write .auto/log.jsonl: ${e instanceof Error ? e.message : String(e)}`,
-          }],
-          details: {},
+
+        if (isReinit) {
+          state.currentSegment++;
+          state.bestMetric = null;
+          state.confidence = null;
+        }
+
+        refreshConfigLimits(ctx.cwd, state);
+
+        const configPayload: Record<string, unknown> = {
+          name: state.name,
+          metricName: state.metricName,
+          metricUnit: state.metricUnit,
+          bestDirection: state.bestDirection,
         };
+        if (state.objectives.length >= 2) {
+          configPayload.objectives = state.objectives;
+        }
+        pi.appendEntry(CONFIG_ENTRY_TYPE, configPayload);
+        try {
+          ensureParentDir(jsonlPath);
+          const config = JSON.stringify({ type: "config", ...configPayload });
+          if (fs.existsSync(jsonlPath)) {
+            fs.appendFileSync(jsonlPath, config + "\n");
+          } else {
+            fs.writeFileSync(jsonlPath, config + "\n");
+          }
+          broadcastDashboardUpdate(workDir);
+        } catch (e) {
+          return {
+            content: [{
+              type: "text",
+              text: `⚠️ Failed to write .auto/log.jsonl: ${e instanceof Error ? e.message : String(e)}`,
+            }],
+            details: {},
+          };
+        }
+      } else {
+        // Recompute baseline & confidence after ignore/unignore or config-only patch
+        state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
+        state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
+        broadcastDashboardUpdate(workDir);
+      }
+
+      // 4. Lifecycle transition (self-pause, self-resume, stop, or default init -> on)
+      if (params.mode === "paused") {
+        await dispatch(ctx, { type: "pause_requested", busy: false });
+        changes.push("mode=paused");
+      } else if (params.mode === "off") {
+        await dispatch(ctx, { type: "off_requested", busy: false, playbook: false });
+        changes.push("mode=off");
+      } else if (params.mode === "on" || hasConfigUpdate) {
+        await dispatch(ctx, { type: "experiment_initialized", reinit: isReinit });
+        if (params.mode === "on") changes.push("mode=on");
       }
 
       updateWidget(ctx);
-      await dispatch(ctx, { type: "experiment_initialized", reinit: isReinit });
+      if (overlayTui) overlayTui.requestRender();
 
       const reinitNote = isReinit ? " (re-initialized — previous results archived, new baseline needed)" : "";
       const limitNote = state.maxExperiments !== null ? `\nMax iterations: ${state.maxExperiments} (from .auto/config.json)` : "";
       const workDirNote = workDir !== ctx.cwd ? `\nWorking directory: ${workDir}` : "";
+      const changesNote = changes.length > 0 ? `\nUpdated: ${changes.join(", ")}` : "";
       const objectivesSummary = state.objectives.length >= 2
         ? `\nMulti-objective (${state.selectionStrategy === "geomean" ? "weighted geo-mean Pareto knee" : "full Pareto frontier"}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction}${(o.weight ?? 1) !== 1 ? `, ${o.weight}×` : ""})`).join(", ")} — edit weights/strategy anytime via /autoresearch config`
         : `\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)`;
       return {
         content: [{
           type: "text",
-          text: `✅ Experiment initialized: "${state.name}"${reinitNote}${objectivesSummary}${limitNote}${workDirNote}\nConfig written to .auto/log.jsonl. Now run the baseline with experiment_run.`,
+          text: `✅ Experiment configured: "${state.name ?? "Autoresearch"}"${reinitNote}${objectivesSummary}${changesNote}${limitNote}${workDirNote}`,
         }],
         details: { state: cloneExperimentState(state) },
       };
     },
 
     renderCall(args, theme, context) {
-      let text = theme.fg("toolTitle", theme.bold("experiment_init "));
+      let text = theme.fg("toolTitle", theme.bold("experiment_set "));
       text += theme.fg("accent", args.name ?? "");
       const comp = (context?.lastComponent as Text | undefined) ?? new Text("", 0, 0);
       comp.setText(text);
@@ -2470,7 +2610,7 @@ function buildHistoryAnnotations(
   });
 
   // -----------------------------------------------------------------------
-  // experiment_run tool (unified: run, check, decide, commit/revert, log)
+  // experiment tool (unified: run, check, decide, commit/revert, log)
   // -----------------------------------------------------------------------
 
   const appendPrevLearningToLog = (workDir: string, runNumber: number, learning: string): void => {
@@ -2500,7 +2640,7 @@ function buildHistoryAnnotations(
   };
 
   registerGatedTool({
-    name: "experiment_run",
+    name: "experiment",
     executionMode: "sequential",
     label: "Run Experiment",
     description:
@@ -2508,7 +2648,7 @@ function buildHistoryAnnotations(
     promptSnippet:
       "Run an experiment (description, optional hypothesis/command/prev_learning); logs to Pi session tree and commits clean code on keep",
     promptGuidelines: [
-      "Use experiment_run for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
+      "Use experiment for every experiment attempt instead of bash. It handles timing, checks, keep/discard/crash decisions, Pi session logging, and clean code commits automatically.",
       "Benchmark scripts must emit 'METRIC <name>=<number>' for the primary metric (or every configured Pareto objective) plus any optional secondary metrics.",
     ],
     annotations: {
@@ -2542,7 +2682,7 @@ function buildHistoryAnnotations(
         const segCount = currentResults(state.results, state.currentSegment).length;
         if (segCount >= state.maxExperiments) {
           return {
-            content: [{ type: "text", text: `🛑 Maximum experiments reached (${state.maxExperiments}). The experiment loop is done. To continue, call experiment_init to start a new segment.` }],
+            content: [{ type: "text", text: `🛑 Maximum experiments reached (${state.maxExperiments}). The experiment loop is done. To continue, call experiment_set to start a new segment.` }],
             details: {},
           };
         }
@@ -2616,7 +2756,7 @@ function buildHistoryAnnotations(
       const collector = new TimingCollector(t0);
       let runTiming: ExperimentTiming;
       let runEndedAt = t0;
-      const automaticStart = `TIMING start experiment_run ${t0}`;
+      const automaticStart = `TIMING start experiment ${t0}`;
       onUpdate?.({ content: [{ type: "text", text: automaticStart }], details: {} });
 
       // Tee full run output directly from byte 0 into an overwriting per-worktree temp log
@@ -2778,9 +2918,9 @@ function buildHistoryAnnotations(
       }).finally(() => {
         runEndedAt = Date.now();
         const spans = collector.finish(runEndedAt);
-        spans.push({ name: "experiment_run", startedAt: t0, endedAt: runEndedAt, source: "automatic" });
+        spans.push({ name: "experiment", startedAt: t0, endedAt: runEndedAt, source: "automatic" });
         runTiming = { ...summarizeTiming(spans), warnings: [...collector.warnings] };
-        onUpdate?.({ content: [{ type: "text", text: `${automaticStart}\nTIMING end experiment_run ${runEndedAt}` }], details: { timing: runTiming } });
+        onUpdate?.({ content: [{ type: "text", text: `${automaticStart}\nTIMING end experiment ${runEndedAt}` }], details: { timing: runTiming } });
         runtime.benchmark = null;
         updateWidget(ctx);
         if (overlayTui) overlayTui.requestRender();
@@ -2878,8 +3018,8 @@ function buildHistoryAnnotations(
         if (foundKeys.length > 0) {
           errText += `Found METRIC keys: ${foundKeys.join(", ")}.\n`;
         }
-        errText += `Not logged yet; working tree was NOT committed or reverted. Fix the benchmark output format and re-run experiment_run.\n`;
-        errText += `${automaticStart}\nTIMING end experiment_run ${runEndedAt}\n`;
+        errText += `Not logged yet; working tree was NOT committed or reverted. Fix the benchmark output format and re-run experiment.\n`;
+        errText += `${automaticStart}\nTIMING end experiment ${runEndedAt}\n`;
         errText += `⏱ ${timingSummary(runTiming)}\n`;
         errText += `\n${llmTruncation.content}`;
         if (llmTruncation.truncated && fullOutputPath) {
@@ -3191,7 +3331,7 @@ function buildHistoryAnnotations(
         text += `Overall: ${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% from first baseline\n`;
       }
 
-      text += `${automaticStart}\nTIMING end experiment_run ${runEndedAt}\n`;
+      text += `${automaticStart}\nTIMING end experiment ${runEndedAt}\n`;
       text += `⏱ ${timingSummary(fullTiming)}\n`;
       if (collector.warnings.length) text += `Timing notes: ${collector.warnings.join("; ")}\n`;
 
@@ -3379,7 +3519,7 @@ function buildHistoryAnnotations(
     },
 
     renderCall(args, theme, context) {
-      let text = theme.fg("toolTitle", theme.bold("experiment_run "));
+      let text = theme.fg("toolTitle", theme.bold("experiment "));
       text += theme.fg("muted", args.description || args.command || "");
       if (args.command && args.description && args.command !== args.description) {
         text += theme.fg("dim", ` (${args.command})`);

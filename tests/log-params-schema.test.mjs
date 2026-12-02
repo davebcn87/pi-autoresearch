@@ -24,7 +24,7 @@ function collectKeyPaths(value, targetKey, path = "$", hits = []) {
   return hits;
 }
 
-test("experiment_run schema should avoid patternProperties for Cloud Code Assist compatibility", () => {
+test("experiment schema should avoid patternProperties for Cloud Code Assist compatibility", () => {
   const patternPropertyPaths = collectKeyPaths(RunParams, "patternProperties");
 
   assert.equal(

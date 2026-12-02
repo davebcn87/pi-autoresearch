@@ -1,5 +1,5 @@
 /**
- * Situational, throttled coaching tip system for `experiment_run`.
+ * Situational, throttled coaching tip system for `experiment`.
  *
  * Centralizes every post-run tip in one pure module so tips never duplicate
  * each other, never spam on every run, and stay easy to test in isolation.
@@ -103,7 +103,7 @@ export function selectExperimentTips(ctx: TipContext): string[] {
   // 6. 5+ consecutive non-keep runs -> capture learnings and change approach
   if (ctx.consecutiveNonKeep >= LONG_STREAK_THRESHOLD) {
     tips.push(
-      `🧭 ${ctx.consecutiveNonKeep} consecutive non-keep runs: capture what you learned (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`experiment_run\`), then try something structurally different. The tree is already on the last kept code.`
+      `🧭 ${ctx.consecutiveNonKeep} consecutive non-keep runs: capture what you learned (append a short note to \`.auto/ideas.md\` or pass \`prev_learning\` on your next \`experiment\`), then try something structurally different. The tree is already on the last kept code.`
     );
   }
 
@@ -121,7 +121,7 @@ export function selectExperimentTips(ctx: TipContext): string[] {
     (ctx.segmentCount <= 2 || ctx.segmentCount % 5 === 0)
   ) {
     tips.push(
-      `💡 Tip: optional experiment_run params ${ctx.missingParams.join(", ")} (plus keep_on_tie, revisits_run, asi) preserve structured learnings across reverts & compactions.`
+      `💡 Tip: optional experiment params ${ctx.missingParams.join(", ")} (plus keep_on_tie, revisits_run, asi) preserve structured learnings across reverts & compactions.`
     );
   }
 
