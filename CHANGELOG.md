@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`experiment_run` takes the code change itself.** Pass `edits` (`path`, `oldText`, `newText`) and the change is applied and measured in one call instead of an edit call followed by a run. The edits are matched by Pi's own `edit` tool, so the rules are the ones the model already knows: `oldText` must occur once, and edits to one file must not overlap. All edits apply or none do: if one does not match, nothing is written and the benchmark does not run.
+
 ## [2.2.0] - 2026-11-30
 
 ### Breaking Changes

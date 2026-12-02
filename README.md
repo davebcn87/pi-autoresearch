@@ -46,7 +46,7 @@ Then start the loop inside pi:
 | Tool | Description |
 |------|-------------|
 | `experiment_init` | Session config — single metric or 2+ Pareto `objectives` (with optional `min_delta_percent`); logs to Pi session tree and auto-excludes `.auto/` via `.git/info/exclude` |
-| `experiment_run` | Runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode) and on non-keep saves the attempt and reverts to the last kept code|
+| `experiment_run` | Applies the optional `edits` (all or none), runs benchmark + checks, tees full output from byte 0 to temp logs, parses `METRIC`/`TIMING`, decides keep/discard/crash/checks_failed (scalar or Pareto dominance), logs to Pi session tree, auto-commits pure code on keep (managing `autoresearch/frontier/run-<N>` branches in Pareto mode) and on non-keep saves the attempt and reverts to the last kept code|
 
 ### `/autoresearch` command
 
