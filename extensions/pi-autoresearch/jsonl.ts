@@ -10,6 +10,11 @@ export interface AutoresearchConfigEntry extends JsonlEntry {
   metricUnit?: string;
   bestDirection?: "lower" | "higher";
   objectives?: ObjectiveDef[];
+  selectionStrategy?: "geomean" | "pareto";
+  maxRegressionPercent?: number | null;
+  maxIterations?: number | null;
+  experimentTimeGoalSeconds?: number;
+  resetBaseline?: boolean;
 }
 
 export interface AutoresearchRunEntry extends JsonlEntry {
@@ -47,6 +52,10 @@ export interface ReconstructedJsonlState {
   metricUnit: string;
   bestDirection: "lower" | "higher";
   objectives: ObjectiveDef[];
+  selectionStrategy?: "geomean" | "pareto";
+  maxRegressionPercent?: number | null;
+  maxIterations?: number | null;
+  experimentTimeGoalSeconds?: number;
   currentSegment: number;
   results: ReconstructedRun[];
   secondaryMetrics: ReconstructedMetricDef[];
@@ -145,8 +154,24 @@ function updateConfig(state: ReconstructedJsonlState, entry: AutoresearchConfigE
   if (typeof entry.name === "string") state.name = entry.name;
   if (typeof entry.metricName === "string") state.metricName = entry.metricName;
   if (typeof entry.metricUnit === "string") state.metricUnit = entry.metricUnit;
-  state.bestDirection = directionFrom(entry.bestDirection);
-  state.objectives = objectivesFrom(entry.objectives);
+  if (entry.bestDirection === "lower" || entry.bestDirection === "higher") {
+    state.bestDirection = entry.bestDirection;
+  }
+  if (Array.isArray(entry.objectives)) {
+    state.objectives = objectivesFrom(entry.objectives);
+  }
+  if (entry.selectionStrategy === "geomean" || entry.selectionStrategy === "pareto") {
+    state.selectionStrategy = entry.selectionStrategy;
+  }
+  if (entry.maxRegressionPercent === null || (typeof entry.maxRegressionPercent === "number" && entry.maxRegressionPercent > 0)) {
+    state.maxRegressionPercent = entry.maxRegressionPercent;
+  }
+  if (entry.maxIterations === null || (typeof entry.maxIterations === "number" && entry.maxIterations > 0)) {
+    state.maxIterations = entry.maxIterations;
+  }
+  if (typeof entry.experimentTimeGoalSeconds === "number" && entry.experimentTimeGoalSeconds > 0) {
+    state.experimentTimeGoalSeconds = entry.experimentTimeGoalSeconds;
+  }
 }
 
 function nextSegment(state: ReconstructedJsonlState, segment: number): number {
@@ -220,9 +245,12 @@ export function reconstructJsonlState(jsonlContent: string): ReconstructedJsonlS
     if (!entry) continue;
 
     if (isAutoresearchConfigEntry(entry)) {
+      const shouldReset = entry.resetBaseline !== false;
       updateConfig(state, entry);
-      segment = nextSegment(state, segment);
-      state.currentSegment = segment;
+      if (shouldReset) {
+        segment = nextSegment(state, segment);
+        state.currentSegment = segment;
+      }
       continue;
     }
     if (entry.type === "ignore" && typeof entry.run === "number") {

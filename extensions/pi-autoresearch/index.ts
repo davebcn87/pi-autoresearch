@@ -750,18 +750,15 @@ interface AutoresearchActivationEntryData {
 }
 
 export function shouldAutoActivateAutoresearch(
-  ctxCwd: string,
-  workDir: string,
+  _ctxCwd: string,
+  _workDir: string,
   hasSessionFiles: boolean,
   recordedDecision: boolean | null = null,
 ): boolean {
   if (!hasSessionFiles) return false;
-  // An explicit `/autoresearch on|off` in this session always wins, so a manual
-  // off survives /tree, compaction, and reloads instead of snapping back on.
-  if (recordedDecision !== null) return recordedDecision;
-  // With no recorded decision, same-cwd sessions default on (session files imply intent);
-  // redirected workingDir sessions default off until this session opts in.
-  return samePath(ctxCwd, workDir);
+  // Every Pi session must explicitly opt in (/autoresearch, /autoresearch resume, or a skill).
+  // Opening a brand-new Pi in a directory that already has .auto/ stays cleanly off (no panel hijack).
+  return recordedDecision === true;
 }
 
 function autoresearchActivationData(
@@ -1935,50 +1932,40 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       data?: unknown;
     }>;
     let loadedFromSessionOrJsonl = false;
-    const fromBranch = reconstructFromSessionBranch(branchEntries);
-    if (fromBranch) {
-      state.name = fromBranch.name;
-      state.metricName = fromBranch.metricName;
-      state.metricUnit = fromBranch.metricUnit;
-      state.bestDirection = fromBranch.bestDirection;
-      state.objectives = fromBranch.objectives.map((o) => ({ ...o }));
-      state.currentSegment = fromBranch.currentSegment;
-      state.results = fromBranch.results.map((result) => ({
+    const applyReconstructed = (reconstructed: ReturnType<typeof reconstructJsonlState>) => {
+      state.name = reconstructed.name;
+      state.metricName = reconstructed.metricName;
+      state.metricUnit = reconstructed.metricUnit;
+      state.bestDirection = reconstructed.bestDirection;
+      state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
+      if (reconstructed.selectionStrategy) state.selectionStrategy = reconstructed.selectionStrategy;
+      if (reconstructed.maxRegressionPercent !== undefined) state.maxRegressionPercent = reconstructed.maxRegressionPercent;
+      if (reconstructed.maxIterations !== undefined) state.maxExperiments = reconstructed.maxIterations;
+      state.currentSegment = reconstructed.currentSegment;
+      state.results = reconstructed.results.map((result) => ({
         ...result,
         metrics: { ...result.metrics },
       }));
-      state.secondaryMetrics = fromBranch.secondaryMetrics.map((metric) => ({ ...metric }));
+      state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
       if (state.results.length > 0) {
         loadedFromSessionOrJsonl = true;
         state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
         state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
       }
+    };
+
+    const fromBranch = reconstructFromSessionBranch(branchEntries);
+    if (fromBranch) {
+      applyReconstructed(fromBranch);
     }
 
-    // Fallback: read from .auto/log.jsonl mirror (backward compat / fresh sessions in existing workdir)
+    // Fallback: read from .auto/log.jsonl mirror (backward compat / fresh sessions opting in via /autoresearch resume)
     const jsonlPath = autoresearchJsonlPath(workDir);
     const hasPersistedLog = fs.existsSync(jsonlPath);
     if (!fromBranch) {
       try {
         if (hasPersistedLog) {
-          const reconstructed = reconstructJsonlState(fs.readFileSync(jsonlPath, "utf-8"));
-          state.name = reconstructed.name;
-          state.metricName = reconstructed.metricName;
-          state.metricUnit = reconstructed.metricUnit;
-          state.bestDirection = reconstructed.bestDirection;
-          state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
-          state.currentSegment = reconstructed.currentSegment;
-          state.results = reconstructed.results.map((result) => ({
-            ...result,
-            metrics: { ...result.metrics },
-          }));
-          state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
-
-          if (state.results.length > 0) {
-            loadedFromSessionOrJsonl = true;
-            state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
-            state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
-          }
+          applyReconstructed(reconstructJsonlState(fs.readFileSync(jsonlPath, "utf-8")));
         }
       } catch {
         // Fall through to legacy message history
