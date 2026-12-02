@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Autoresearch starts only when you ask.** Opening Pi in a folder that already has `.auto/` used to turn the loop and its panel on. A session now starts with `/autoresearch`, `/autoresearch resume` or a skill.
+- **Resuming restores every setting.** Strategy, regression floor, run limit and time goal are rebuilt from the log, along with the objectives and history that were already restored.
+
+### Added
+
+- **Runs can be ignored.** `experiment_set` takes `ignore_runs` (run number plus a required reason) and `unignore_runs`. An ignored run stops counting toward the baseline, best result, frontier and confidence, and stays in the log.
+- **`experiment_set` updates a running session.** Call it again to change the strategy, regression floor, run limit or time goal without a new baseline, or to set the loop to `on`, `paused` or `off`.
+
+### Changed
+
+- **Shorter tool names:** `experiment_init` is now `experiment_set` and `experiment_run` is now `experiment`. The reserved `TIMING` span is `experiment`; spans recorded under the earlier names still load. Playbooks (`.auto/prompt.md`), skills and hooks that name the tools need updating.
+
 ## [2.2.0] - 2026-11-30
 
 ### Breaking Changes
