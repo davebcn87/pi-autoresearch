@@ -53,18 +53,26 @@
     document.querySelectorAll('.reveal').forEach((element) => observer.observe(element));
   }
 
-  async function copyText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return;
-    }
+  function copyThroughSelection(text) {
     const area = document.createElement('textarea');
     area.value = text;
     area.style.cssText = 'position:fixed;opacity:0';
     document.body.appendChild(area);
     area.select();
-    document.execCommand('copy');
+    const copied = document.execCommand('copy');
     area.remove();
+    return copied;
+  }
+
+  // The clipboard API rejects without permission or focus, so a refusal falls back to a selection copy.
+  async function copyText(text) {
+    if (!navigator.clipboard || !window.isSecureContext) return copyThroughSelection(text);
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return copyThroughSelection(text);
+    }
   }
 
   const COPIED_LABEL_MS = 1800;
@@ -82,8 +90,8 @@
       }, LABEL_BLUR_MS);
     };
     button.addEventListener('click', async () => {
-      await copyText(button.dataset.copy);
-      if (!label) return;
+      const copied = await copyText(button.dataset.copy);
+      if (!copied || !label) return;
       clearTimeout(resetTimer);
       relabel('✓ Copied', true);
       resetTimer = setTimeout(() => relabel('Copy', false), COPIED_LABEL_MS);
