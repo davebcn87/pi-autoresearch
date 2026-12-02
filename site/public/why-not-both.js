@@ -153,7 +153,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 1. The same two runs, judged by one number (2.0) and by both (2.2)
+  // The same two runs, judged by one number (2.0) and by both (2.2)
   // ---------------------------------------------------------------------------
 
   const RIVAL_RUNS = [
@@ -269,7 +269,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. What experiment_run returns under the default best-on-balance rule
+  // What experiment_run returns under the default best-on-balance rule
   // ---------------------------------------------------------------------------
 
   const RUN_LOG = '📄 Full run log: /tmp/pi-autoresearch-3fa9c2e1-last-run.log';
@@ -300,15 +300,15 @@
     },
     cliff: {
       title: 'experiment_run — discard',
-      aside: 'nothing committed · tree left as is',
+      aside: 'reverted · attempt saved under a git ref',
       contextUsed: '39.8%',
       wide: [
         `${yellow(bold('– DISCARD #2'))}: Pin the first stream to the fast path`,
         `${dim('Baseline solo_tps: 400 | this:')} ${green('412 (+3.0% vs best, +3.0% vs baseline)')}`,
         bright('⏱ Loop 7m 31s · run 3m 9s · checks 10s · longest: agent/other 4m 12s'),
         `${dim('Secondary: crowd_tps:')} ${red('170 (-50.0%)')}`,
-        `${dim('📝 Git: NOT committed (discard:')} ${yellow('geo-mean -28.2% did not beat best (+0.0%)')}${dim(')')}`,
-        dim('   — working tree left intact.'),
+        `${dim('📝 Git:')} ${yellow('reverted to the last kept code (discard)')}${dim('. Attempt saved:')}`,
+        `   ${bright('`git cherry-pick -n 7c1e9a4`')} ${dim('brings it back.')}`,
         dim(RUN_LOG),
         `${yellow('🎯 Knee (geomean): -28.2% vs baseline')} ${dim('(solo_tps +3.0%, crowd_tps -50.0%)')}`,
       ],
@@ -317,7 +317,7 @@
         `${dim('Baseline: 400 | this:')} ${green('412 (+3.0%)')}`,
         `${dim('crowd_tps:')} ${red('170 (-50.0%)')}`,
         bright('⏱ Loop 7m 31s · run 3m 9s'),
-        dim('📝 Git: NOT committed — tree intact'),
+        dim('📝 Git: reverted · attempt saved'),
         yellow('🎯 Knee (geomean): -28.2% vs baseline'),
       ],
     },
@@ -330,8 +330,8 @@
         `${dim('Baseline solo_tps: 400 | this:')} ${red('352 (-12.0% vs best, -12.0% vs baseline)')}`,
         bright('⏱ Loop 8m 4s · run 3m 15s · checks 10s · longest: agent/other 4m 39s'),
         `${dim('Secondary: crowd_tps:')} ${green('700 (+105.9%)')}`,
-        `${dim('📝 Git: NOT committed (discard:')} ${red('exceeded max regression floor:')}`,
-        `   ${red('solo_tps (-12.0%)')}${dim(') — working tree left intact.')}`,
+        `${dim('📝 Git:')} ${yellow('reverted to the last kept code (discard)')}${dim('. Attempt saved:')}`,
+        `   ${bright('`git cherry-pick -n 2b90d51`')} ${dim('brings it back.')}`,
         dim(RUN_LOG),
         `${green('🎯 Knee (geomean): +34.6% vs baseline')} ${dim('(solo_tps -12.0%, crowd_tps +105.9%)')}`,
       ],
@@ -340,7 +340,7 @@
         `${dim('Baseline: 400 | this:')} ${red('352 (-12.0%)')}`,
         `${dim('crowd_tps:')} ${green('700 (+105.9%)')}`,
         bright('⏱ Loop 8m 4s · run 3m 15s'),
-        `${dim('📝 NOT committed:')} ${red('solo_tps past floor')}`,
+        dim('📝 Git: reverted · attempt saved'),
         green('🎯 Knee (geomean): +34.6% vs baseline'),
       ],
     },
@@ -365,7 +365,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 3. The frontier: specialists get branches, then one run beats them both
+  // The frontier: specialists get branches, then one run beats them both
   // ---------------------------------------------------------------------------
 
   const FRONTIER_TAGS = {
@@ -538,7 +538,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. /autoresearch config: the same kept runs under a different balance
+  // /autoresearch config: the same kept runs under a different balance
   // ---------------------------------------------------------------------------
 
   const STRATEGY_LABEL = {

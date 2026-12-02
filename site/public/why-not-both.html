@@ -6,23 +6,23 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#070a08">
-<meta name="description" content="pi-autoresearch 2.2 lets one loop chase several goals at once. It keeps the run that's best on balance, or every trade-off as its own git branch for the agent to combine.">
+<meta name="description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. pi-autoresearch 2.2 gives the loop a Pareto frontier of git branches.">
 <meta property="og:type" content="article">
-<meta property="og:title" content="Why Not Both? — pi-autoresearch 2.2">
-<meta property="og:description" content="Give the loop every goal that counts. It keeps what's best on balance, or every trade-off as a git branch, and tells the agent which two to combine.">
+<meta property="og:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2">
+<meta property="og:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. 2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
 <meta property="og:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-why-not-both.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A terminal window reading WHY NOT BOTH? in block letters, above the command pi install npm:pi-autoresearch.">
 <meta property="og:url" content="https://davebcn87.github.io/pi-autoresearch/why-not-both.html">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Why Not Both? — pi-autoresearch 2.2">
-<meta name="twitter:description" content="Give the loop every goal that counts. It keeps what's best on balance, or every trade-off as a git branch, and tells the agent which two to combine.">
+<meta name="twitter:title" content="Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2">
+<meta name="twitter:description" content="Autoresearch kept one winner, judged on one number. GEPA showed why a search gets stuck there. 2.2 gives the loop a Pareto frontier of git branches and tells the agent which two to combine.">
 <meta name="twitter:image" content="https://davebcn87.github.io/pi-autoresearch/assets/social-preview-why-not-both.png">
 <meta name="twitter:image:alt" content="A terminal window reading WHY NOT BOTH? in block letters, above the command pi install npm:pi-autoresearch.">
 <link rel="canonical" href="https://davebcn87.github.io/pi-autoresearch/why-not-both.html">
 <link rel="icon" href="assets/og-image.webp">
-<title>Why Not Both? — pi-autoresearch 2.2</title>
+<title>Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch — pi-autoresearch 2.2</title>
 <style>
   :root {
     --canvas: #070a08;
@@ -130,7 +130,7 @@
     gap: 8px;
   }
   .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px rgb(113 255 159 / 55%); }
-  h1 { margin: 0 0 20px; max-width: 22ch; font-size: clamp(2.3rem, 5.2vw, 3.8rem); line-height: 1.05; letter-spacing: -0.032em; text-wrap: balance; }
+  h1 { margin: 0 0 20px; max-width: 24ch; font-size: clamp(2rem, 4.5vw, 3.1rem); line-height: 1.08; letter-spacing: -0.03em; text-wrap: balance; }
   .lede { max-width: 58ch; margin: 0; color: var(--secondary); font-size: 20px; line-height: 1.48; }
   .lede strong { color: var(--ink); }
   h2 { margin: 64px 0 12px; font-size: clamp(1.45rem, 3vw, 1.95rem); line-height: 1.15; letter-spacing: -0.02em; }
@@ -448,14 +448,14 @@
   <article>
     <header>
       <p class="eyebrow hero-enter"><span class="live-dot" aria-hidden="true"></span>Release · v2.2.0</p>
-      <h1 class="hero-enter">Why Not Both?</h1>
-      <p class="lede hero-enter">Fast for one request, or fast for many at once? In 2.0 you picked one number and the loop chased it. In 2.2 you list every goal that counts, and the loop keeps what's best on balance. Tobi Lütke's inference engine, tuned with 2.2, now <a href="#measured">outruns vLLM at both</a>.</p>
+      <h1 class="hero-enter">Why a GEPA-Style Pareto Frontier Is a Big Deal for Autoresearch</h1>
+      <p class="lede hero-enter">Because until now, autoresearch was greedy: one number judged every run, and every run built on the single best so far. GEPA showed that this is where a search like ours gets stuck, and that keeping every candidate that's best at something is the way out. 2.2 gives the loop that frontier. Tobi Lütke's inference engine, tuned with 2.2, now <a href="#measured">outruns vLLM at both of its goals</a>.</p>
       <div class="hero-actions hero-enter">
         <button class="copy-pill" type="button" data-copy="pi install npm:pi-autoresearch" aria-label="Copy install command: pi install npm:pi-autoresearch">
           <span><span class="prompt">$ </span>pi install npm:pi-autoresearch</span>
           <span class="copy-badge" data-copy-label>Copy</span>
         </button>
-        <span class="hero-meta">Covers 2.1 and 2.2 · runs on Pi 1.7</span>
+        <span class="hero-meta">Includes the 2.1 changes · runs on Pi 1.7</span>
       </div>
     </header>
 
@@ -523,10 +523,39 @@
       <footer>The same write-up, on why those runs were lost.</footer>
     </blockquote>
 
-    <!-- 3. Several goals, judged on balance -->
-    <h2>List every goal that counts</h2>
-    <p>Tell the agent which numbers matter and have <code>.auto/measure.sh</code> print a <code>METRIC</code> line for each. The agent registers them through <code>experiment_init</code> as equal <code>objectives</code>. From then on a run is kept only if it's better <strong>on balance</strong>: the geometric mean of every goal's change against your baseline. A loss on one goal must be paid for by a gain on another, and steep losses cost more than they look. Halve one goal and you need to double another just to break even.</p>
-    <p>Pi calls the best run on balance the <strong>knee</strong>. Pick a run to see what comes back:</p>
+    <!-- 3. The idea being borrowed -->
+    <h2>What GEPA showed</h2>
+    <p><a href="https://arxiv.org/abs/2507.19457">GEPA</a> is a prompt optimizer that outperformed reinforcement learning with up to 35× fewer rollouts. It does three things: it reflects on full traces instead of a bare score, keeps a frontier of candidates instead of one winner, and merges candidates that are good at different things.</p>
+    <p>Always improving the top candidate, the paper says, “often traps the optimizer in a local optimum”: it finds one strategy, keeps polishing it, and spends its budget without learning another. When the authors changed only that rule and picked from the frontier, the gain roughly doubled: +12.44 against +6.05 on their aggregate score.</p>
+    <p>Autoresearch always improved the top candidate. It already did the first of GEPA's three things, because the agent reads full logs and timings. 2.2 adds the other two, for code, where the paper also reports promising early results.</p>
+    <p>The two frontiers compare different things. GEPA's is over examples: it keeps every prompt that scores best on at least one. 2.2's is over goals: it keeps every commit that no other commit beats on all of them. The rest of GEPA is left out. Everything runs in one worktree without populations or minibatches, and the agent handles the merging.</p>
+
+    <!-- 4. The frontier in the loop: branches and the cross -->
+    <h2>In the loop, the frontier is made of branches</h2>
+    <p>Tell the agent which numbers matter and have <code>.auto/measure.sh</code> print a <code>METRIC</code> line for each. The agent registers them through <code>experiment_init</code> as equal <code>objectives</code>.</p>
+    <p>Set the strategy to <code>pareto</code>, at the start or mid-run, and the loop keeps every run that no other run beats on all goals at once: the frontier. Each kept frontier run gets its own branch, <code>autoresearch/frontier/run-N</code>. When a later run beats it across every goal, that branch is pruned and the commit stays in history.</p>
+    <p>When two branches are each best at a different goal, Pi names them and hands the agent the <code>git diff</code> between them. Two specialists become the raw material for one commit that's good at both.</p>
+
+    <figure class="reveal" id="frontier-figure">
+      <div class="term-frame">
+        <div class="term-chrome">
+          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="term-title" id="frontier-title">pi — the frontier after run #1</span>
+          <span class="term-controls">
+            <button class="term-btn" type="button" id="frontier-next">Next run ▸</button>
+          </span>
+        </div>
+        <pre class="term-screen" id="frontier-screen" aria-live="polite"></pre>
+      </div>
+      <figcaption>Illustrative runs; the axes aren't to scale. Press <strong>Run the cross</strong> to see run #4 beat both specialists on both goals and their branches get pruned.</figcaption>
+    </figure>
+
+    <p>All of this is plain git: the frontier is a set of branches, pruning deletes a branch, and a cross starts from a diff.</p>
+
+    <!-- 5. The default: one winner, judged on every goal -->
+    <h2>By default, one balanced winner</h2>
+    <p>Unless you set the strategy to <code>pareto</code>, 2.2 keeps a single winner and judges it on all your goals at once. A run is kept only if it's better <strong>on balance</strong>: the geometric mean of every goal's change against your baseline. A loss on one goal must be paid for by a gain on another, and steep losses cost more than they look. Halve one goal and you need to double another just to break even.</p>
+    <p>Pi calls the best run on balance the <strong>knee</strong>, and it always sits on the frontier. Pick a run to see what comes back:</p>
 
     <div class="choice-lab reveal" id="pick-lab">
       <ul class="rules" aria-label="Runs to judge — select one to preview the output">
@@ -540,7 +569,7 @@
         <li>
           <button class="rule-btn" type="button" data-pick="cliff" style="--accent: var(--yellow)" aria-pressed="false">
             <span class="verdict discard">a cliff</span>
-            <span class="rule-desc">A little faster alone, half the speed in a crowd. Worse on balance, so nothing is committed.</span>
+            <span class="rule-desc">A little faster alone, half the speed in a crowd. Worse on balance, so it's undone and saved under a git ref.</span>
             <span class="rule-hint">preview</span>
           </button>
         </li>
@@ -567,28 +596,7 @@
 
     <p class="note"><strong>Want a hard limit?</strong> Set a regression floor in <code>/autoresearch config</code> and no goal may fall more than 5, 10, 15 or 20% below baseline, whatever the balance says. <strong>Noisy benchmark?</strong> Give a goal a <code>min_delta_percent</code> so jitter can't pass for progress.</p>
 
-    <!-- 4. The frontier and the cross -->
-    <h2>Or keep every trade-off</h2>
-    <p>Best on balance still names one winner. Set the strategy to <code>pareto</code>, at the start or mid-run, and the loop keeps every run that no other run beats on all goals at once: the frontier. Each kept frontier run gets its own branch, <code>autoresearch/frontier/run-N</code>. When a later run beats it across every goal, that branch is pruned and the commit stays in history.</p>
-    <p>When two branches are each best at a different goal, Pi names them and hands the agent the <code>git diff</code> between them. Two specialists become the raw material for one commit that is good at both.</p>
-
-    <figure class="reveal" id="frontier-figure">
-      <div class="term-frame">
-        <div class="term-chrome">
-          <span class="term-lights" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span class="term-title" id="frontier-title">pi — the frontier after run #1</span>
-          <span class="term-controls">
-            <button class="term-btn" type="button" id="frontier-next">Next run ▸</button>
-          </span>
-        </div>
-        <pre class="term-screen" id="frontier-screen" aria-live="polite"></pre>
-      </div>
-      <figcaption>Illustrative runs; the axes are not to scale. Press <strong>Run the cross</strong> to see run #4 beat both specialists on both goals and their branches get pruned.</figcaption>
-    </figure>
-
-    <p>The idea comes from <a href="https://arxiv.org/abs/2507.19457">GEPA</a>, a prompt optimizer that outperformed reinforcement learning with up to 35× fewer rollouts. It does three things: it reflects on full traces instead of a bare score, keeps a frontier instead of one winner, and merges candidates that are good at different things. The loop already did the first. 2.2 adds the other two, for code. It isn't full GEPA: everything runs in one worktree without populations or minibatches, and the agent handles the merging.</p>
-
-    <!-- 5. Re-weighting without restarting -->
+    <!-- 6. Re-weighting without restarting -->
     <h2>Change your mind mid-run</h2>
     <p>Halfway through, you decide a single request matters more. Open <code>/autoresearch config</code>, raise its weight, and the next run is judged by the new balance. No restart, no new baseline. The same screen switches between the knee and the frontier, flips a goal's direction, and promotes a metric you were only watching into a goal.</p>
 
@@ -630,8 +638,8 @@
       </figure>
     </div>
 
-    <!-- 6. Where the first engine tuned with it stands -->
-    <h2 id="measured">Both, measured</h2>
+    <!-- 7. Where the first engine tuned with it stands -->
+    <h2 id="measured">Both goals, measured against vLLM</h2>
     <p>Tobi runs this release on a loop of his own: a Rust inference engine built for one NVIDIA DGX Station. Its instructions name two goals as equals, speed for a single request and throughput for many, and forbid trading away model quality for either. After tuning with 2.2, here's how it compares with vLLM on the same machine:</p>
 
     <div class="bench-card reveal">
@@ -693,28 +701,27 @@
     <p class="bench-foot">Measured by Tobi on one NVIDIA DGX Station GB300 running DeepSeek-V4.1-Flash, with <code>ds serve</code> at commit <code>da59dae</code>; <a href="https://github.com/tobi/dgx-station-autoresearch/blob/e6248ae6682d4235641559a3fb230437146bee31/README.md#measured-performance-ds-serve-vs-native-vllm-on-gb300">full table and method</a>. Four at once and accuracy come from a 200-question MMLU-Pro run; the other rows come from a Pi coding-agent benchmark on which both engines passed every grader test. This is his engine's result, not a controlled test of the release: other tools helped write it, and 2.2 is the loop it was tuned with.</p>
     <p>Cold prefill still belongs to vLLM.</p>
 
-    <!-- 7. The rest of 2.1 and 2.2 -->
-    <h2>Also in 2.1 and 2.2</h2>
-    <p>Five smaller changes ship in 2.1 and 2.2:</p>
+    <!-- 8. The rest of 2.1 and 2.2 -->
+    <h2>Also in 2.2</h2>
+    <p>Five smaller changes ship with it:</p>
     <ul class="checklist reveal">
-      <li><b>Failed runs keep their code</b><span>A discard, crash or failed check no longer undoes your edits. The tree stays as it is and the full output goes to a log file, so the agent can fix forward. After five misses in a row, Pi prints the exact reset command.</span></li>
+      <li><b>Failed attempts are saved</b><span>Every discard, crash and failed check ends on the last kept code, so the next run measures only its own change. The attempt is saved under a git ref first, the result prints the <code>git cherry-pick</code> that brings it back, and the full output goes to a log file.</span></li>
       <li><b>The log lives in Pi</b><span>Every run is recorded in Pi's session tree, so <code>/tree</code> and <code>/fork</code> rewind and branch your experiment history along with the conversation.</span></li>
       <li><b>Git history is only code</b><span><code>.auto/</code> is excluded from git for you. A kept run is one clean commit, and nothing else lands on your branch.</span></li>
       <li><b>Tips when they apply</b><span>Coaching is situational and throttled: a benchmark past five minutes, crashes that repeat, a kept run that cost a secondary metric 5% or more.</span></li>
       <li><b>A smaller, cheaper loop</b><span>The widget shrinks to a few lines with a one-line strip of recent runs. The autoresearch part of the system prompt no longer changes mid-session, so it stays in the prompt cache.</span></li>
     </ul>
 
-    <!-- 8. Upgrade checklist -->
+    <!-- 9. Upgrade checklist -->
     <h2>Before you upgrade</h2>
-    <p>Four things change if you're coming from 2.0:</p>
+    <p>Three things change if you're coming from 2.0:</p>
     <ul class="checklist reveal">
       <li><b>Tools are renamed</b><span><code>init_experiment</code> and <code>run_experiment</code> are now <code>experiment_init</code> and <code>experiment_run</code>. Update any <code>.auto/prompt.md</code>, skill or hook that names them. The reserved <code>TIMING</code> span is <code>experiment_run</code> too.</span></li>
-      <li><b>Discards stay in your tree</b><span>A run that isn't kept no longer reverts. Its edits remain uncommitted, and the next keep commits whatever is in the tree.</span></li>
       <li><b><code>.auto/</code> leaves git</b><span>It goes into <code>.git/info/exclude</code> and is no longer committed. Sessions started on 2.0 still load from <code>.auto/log.jsonl</code>.</span></li>
       <li><b>One <code>METRIC</code> per goal</b><span>With two or more goals, <code>.auto/measure.sh</code> must print every one. A higher-is-better goal at zero is rejected as a broken benchmark.</span></li>
     </ul>
 
-    <!-- 9. Install + payoff -->
+    <!-- 10. Install + payoff -->
     <h2 id="install">Try 2.2</h2>
     <figure class="reveal">
       <div class="term-frame">
@@ -728,14 +735,16 @@
 <pre class="term-screen is-wrappable"><span class="a-g">$</span> pi install npm:pi-autoresearch
 <span class="a-d"># then, inside pi</span>
 <span class="a-bl">/reload</span>
-<span class="a-bl">/autoresearch</span> make it fast for one request and for many at once, both count</pre>
+<span class="a-bl">/autoresearch</span> make it fast for one request and for many at once, both count
+<span class="a-d"># to keep the whole frontier, set Strategy to pareto in</span>
+<span class="a-bl">/autoresearch config</span></pre>
       </div>
     </figure>
-    <p class="closing"><strong>You never wanted just one number. Now you don't have to pick.</strong></p>
+    <p class="closing"><strong>If your benchmark already prints a second metric, make it a goal on your next run.</strong></p>
 
     <footer class="footer">
       <p class="eyebrow">Shipped in</p>
-      <p>pi-autoresearch 2.1.0 and 2.2.0 (runs on Pi 1.7) — <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. Both releases are Tobi Lütke's pull requests, <a href="https://github.com/davebcn87/pi-autoresearch/pull/112">#112</a> and <a href="https://github.com/davebcn87/pi-autoresearch/pull/113">#113</a>. The frontier and the cross are borrowed from <a href="https://arxiv.org/abs/2507.19457">GEPA</a> (Agrawal et al., ICLR 2026).</p>
+      <p>pi-autoresearch 2.2.0 (runs on Pi 1.7), which includes the 2.1.0 changes. See the <a href="https://github.com/davebcn87/pi-autoresearch/blob/main/CHANGELOG.md">full changelog</a>. It comes from Tobi Lütke's pull requests, <a href="https://github.com/davebcn87/pi-autoresearch/pull/112">#112</a> and <a href="https://github.com/davebcn87/pi-autoresearch/pull/113">#113</a>. The frontier and the cross are borrowed from <a href="https://arxiv.org/abs/2507.19457">GEPA</a> (Agrawal et al., ICLR 2026).</p>
     </footer>
   </article>
 </main>
