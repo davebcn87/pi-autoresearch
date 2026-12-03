@@ -148,7 +148,6 @@ All session files live in a single `.auto/` subfolder at the working-directory r
 | `.auto/prompt.md` | Session document — objective, metrics, files in scope, what's been tried. A fresh agent can resume from this alone. |
 | `.auto/measure.sh` | Benchmark script — pre-checks, runs the workload, outputs `METRIC name=number` lines. |
 | `.auto/log.jsonl` | Log of every run on the current session branch (written by the tools). |
-| `.auto/log.abandoned.jsonl` | Runs left behind by `/tree` or `/fork`, kept for reference. |
 | `.auto/checks.sh` | *(optional)* Backpressure checks — tests, types, lint. Runs after each passing benchmark. Failures block `keep`. |
 | `.auto/hooks/` | *(optional)* Executable scripts (`before.sh`, `after.sh`) that fire around iterations. Stdout is delivered to the agent as a steer message. |
 

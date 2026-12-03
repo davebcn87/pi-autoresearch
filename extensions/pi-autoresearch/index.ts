@@ -80,7 +80,9 @@ import {
   RUN_ENTRY_TYPE,
   ensureAutoGitExcluded,
   mirrorOfBranch,
+  mirrorRecordsOnlyOnDisk,
   reconstructFromSessionBranch,
+  runsRecordedIn,
   type SessionEntryLike,
 } from "./session-log.ts";
 export { resolveSecondaryDirection, projectLog, selectExperimentTips };
@@ -705,26 +707,61 @@ function restoreSettingsFile(cwd: string, recorded: ReturnType<typeof reconstruc
   }
 }
 
-const ABANDONED_LOG_NAME = "log.abandoned.jsonl";
-
 /**
  * After a move in the session tree, make `.auto/log.jsonl` hold the branch the session is now on,
  * so the dashboard, the compaction summary and finalize stop seeing the runs that were left behind.
- * Those runs are appended to `.auto/log.abandoned.jsonl` first: nothing measured is deleted.
+ * Pi's session tree still holds those runs, and moving back to them adds them to the file again.
  */
 function trimMirrorToBranch(workDir: string, branchEntries: readonly SessionEntryLike[]): void {
   const mirrorPath = autoresearchJsonlPath(workDir);
   try {
     if (!fs.existsSync(mirrorPath)) return;
     const mirror = mirrorOfBranch(fs.readFileSync(mirrorPath, "utf-8"), branchEntries);
-    if (!mirror) return;
-    if (mirror.abandoned.length > 0) {
-      fs.appendFileSync(path.join(path.dirname(mirrorPath), ABANDONED_LOG_NAME), mirror.abandoned.join("\n") + "\n");
-    }
-    fs.writeFileSync(mirrorPath, mirror.text);
+    if (mirror !== null) fs.writeFileSync(mirrorPath, mirror);
   } catch {
     // best-effort: a stale mirror is better than a failed session restore
   }
+}
+
+/**
+ * What to tell the user after a move leaves runs behind, or `null` when it leaves none.
+ * `staying` is the branch the session is on, `leaving` the entries it moved away from.
+ * A tree move keeps the runs in the same session; a fork keeps them in the session it came from.
+ */
+export function leftBehindNotice(
+  staying: readonly SessionEntryLike[],
+  leaving: readonly SessionEntryLike[],
+  move: "tree" | "fork",
+): string | null {
+  const left = runsRecordedIn(leaving);
+  if (left.length === 0) return null;
+
+  const one = left.length === 1;
+  const named = one ? `run #${left[0].run}` : `runs #${left[0].run}–#${left.at(-1)!.run}`;
+  const where =
+    move === "tree"
+      ? `${one ? "It stays" : "They stay"} in Pi's session tree: move back and ${one ? "it returns" : "they return"}.`
+      : `${one ? "It stays" : "They stay"} in the session you forked from.`;
+  const lines = [`${move === "tree" ? "Left" : "Forking leaves"} autoresearch ${named} behind. ${where}`];
+
+  const keptCount = left.filter((run) => run.status === "keep").length;
+  if (keptCount > 0) {
+    const lastKeptCommit = runsRecordedIn(staying).filter((run) => run.status === "keep" && run.commit).at(-1)?.commit;
+    const putBack = lastKeptCommit ? ` To put the code back too: git reset --hard ${lastKeptCommit}` : "";
+    lines.push(`Your code does not move: ${keptCount} of ${left.length} ${keptCount === 1 ? "was" : "were"} kept, and the commits stay in git.${putBack}`);
+  }
+  return lines.join("\n");
+}
+
+/** The one move that destroys something: log entries no branch of this session holds would leave the file. */
+export function removalQuestion(recordsOnlyOnDisk: number): { title: string; message: string } {
+  const one = recordsOnlyOnDisk === 1;
+  return {
+    title: `Remove ${recordsOnlyOnDisk} log ${one ? "entry" : "entries"} for good?`,
+    message:
+      `${recordsOnlyOnDisk} ${one ? "entry" : "entries"} in \`.auto/log.jsonl\` ${one ? "was" : "were"} written by another Pi session and ${one ? "is" : "are"} not in this tree. ` +
+      `This move removes ${one ? "it" : "them"} from the file, and ${one ? "it" : "they"} cannot be brought back.`,
+  };
 }
 
 /** Read the config file (.auto/config.json, legacy autoresearch.config.json) from the given directory (always ctx.cwd) */
@@ -1675,9 +1712,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
     const mode = paused ? "paused" : "OFF";
     const deletedPaths: string[] = [];
-    const logPaths = Object.values(sessionFileCandidates(workDir, "log"));
-    const abandonedPath = path.join(path.dirname(autoresearchJsonlPath(workDir)), ABANDONED_LOG_NAME);
-    for (const jsonlPath of [...logPaths, abandonedPath]) {
+    for (const jsonlPath of Object.values(sessionFileCandidates(workDir, "log"))) {
       if (!fs.existsSync(jsonlPath)) continue;
       const shown = path.relative(workDir, jsonlPath) || path.basename(jsonlPath);
       try {
@@ -2306,10 +2341,63 @@ function buildHistoryAnnotations(
     }
   });
 
+  /**
+   * Pi's `/tree` and `/fork` never ask, because nothing is lost. The one exception here: log entries
+   * that no branch of this session holds would be removed for good. Without a UI the move goes ahead.
+   */
+  const confirmRemovingLogEntries = async (
+    ctx: ExtensionContext,
+    staying: readonly SessionEntryLike[],
+  ): Promise<{ cancel: true } | undefined> => {
+    const lost = recordsOnlyOnDisk(ctx, staying);
+    if (lost === 0 || !ctx.hasUI) return undefined;
+    const question = removalQuestion(lost);
+    return (await ctx.ui.confirm(question.title, question.message)) ? undefined : { cancel: true };
+  };
+
+  const recordsOnlyOnDisk = (ctx: ExtensionContext, staying: readonly SessionEntryLike[]): number => {
+    try {
+      const mirror = fs.readFileSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)), "utf-8");
+      return mirrorRecordsOnlyOnDisk(mirror, staying, ctx.sessionManager.getEntries() as unknown as SessionEntryLike[]);
+    } catch {
+      return 0;
+    }
+  };
+
+  type IdentifiedEntry = SessionEntryLike & { id?: string };
+  const branchTo = (ctx: ExtensionContext, leafId?: string) =>
+    ctx.sessionManager.getBranch(leafId) as unknown as IdentifiedEntry[];
+
+  const tellWhatWasLeftBehind = (ctx: ExtensionContext, notice: string | null): void => {
+    if (notice && ctx.hasUI) ctx.ui.notify(notice, "info");
+  };
+
+  pi.on("session_before_tree", async (event, ctx) =>
+    confirmRemovingLogEntries(ctx, branchTo(ctx, event.preparation.targetId)));
+
+  pi.on("session_before_fork", async (event, ctx) => {
+    const current = branchTo(ctx);
+    const forkedFrom = current.findIndex((entry) => entry.id === event.entryId);
+    if (forkedFrom < 0) return undefined;
+    const stayingCount = event.position === "at" ? forkedFrom + 1 : forkedFrom;
+    const staying = current.slice(0, stayingCount);
+    const declined = await confirmRemovingLogEntries(ctx, staying);
+    // Said before the fork: the new session no longer holds the runs it leaves, so it could not say it after.
+    if (!declined) tellWhatWasLeftBehind(ctx, leftBehindNotice(staying, current.slice(stayingCount), "fork"));
+    return declined;
+  });
+
   // Moving within the tree (or forking from it) takes the settings recorded at that point.
   // A plain start keeps `.auto/config.json` as it is, so edits made by hand survive.
   pi.on("session_start", async (e, ctx) => restoreSession(ctx, e?.reason === "fork"));
-  pi.on("session_tree", async (_e, ctx) => restoreSession(ctx, true));
+  pi.on("session_tree", async (event, ctx) => {
+    await restoreSession(ctx, true);
+    if (!event?.oldLeafId) return;
+    const staying = branchTo(ctx);
+    const stillHere = new Set(staying.map((entry) => entry.id));
+    const leaving = branchTo(ctx, event.oldLeafId).filter((entry) => !stillHere.has(entry.id));
+    tellWhatWasLeftBehind(ctx, leftBehindNotice(staying, leaving, "tree"));
+  });
   pi.on("session_before_switch", async () => {
     clearOverlay();
   });

@@ -79,19 +79,42 @@ function parsedLine(line: string): LogRecord | null {
   }
 }
 
-export interface MirrorOfBranch {
-  /** The mirror's new content: what the branch still holds, with hook entries and learnings kept. */
-  text: string;
-  /** Lines the branch no longer holds, in file order, for the caller to set aside. */
-  abandoned: string[];
-}
-
 /**
- * What `.auto/log.jsonl` should hold once the session has moved to `branchEntries`.
+ * What `.auto/log.jsonl` should hold once the session has moved to `branchEntries`: the entries
+ * the branch holds, with hook entries and learnings kept. Runs on the branch that was left are
+ * dropped; Pi's session tree still has them, and moving back adds them again.
  * Returns `null` when the mirror already matches, or when this branch did not write it
  * (its first entry is absent), in which case the file is left alone.
  */
-export function mirrorOfBranch(mirrorText: string, branchEntries: readonly SessionEntryLike[]): MirrorOfBranch | null {
+export function mirrorOfBranch(mirrorText: string, branchEntries: readonly SessionEntryLike[]): string | null {
+  const aligned = alignMirror(mirrorText, branchEntries);
+  if (!aligned || (aligned.removed.length === 0 && aligned.missing.length === 0)) return null;
+  return [...aligned.kept, ...aligned.missing].join("\n") + "\n";
+}
+
+/**
+ * How many log records a move to `targetBranch` takes out of the mirror that no entry of the
+ * session holds, on any branch. Another Pi session wrote them, so the tree cannot bring them back.
+ */
+export function mirrorRecordsOnlyOnDisk(
+  mirrorText: string,
+  targetBranch: readonly SessionEntryLike[],
+  sessionEntries: readonly SessionEntryLike[],
+): number {
+  const aligned = alignMirror(mirrorText, targetBranch);
+  if (!aligned) return 0;
+  const heldByTheTree = new Set(branchLog(sessionEntries).records.map(recordIdentity));
+  return aligned.removed
+    .map(parsedLine)
+    .filter((record) => record !== null && record.type !== "hook" && !heldByTheTree.has(recordIdentity(record)))
+    .length;
+}
+
+/** The mirror's lines split by what a move to the branch does to them, plus the branch records the mirror lacks. */
+function alignMirror(
+  mirrorText: string,
+  branchEntries: readonly SessionEntryLike[],
+): { kept: string[]; removed: string[]; missing: string[] } | null {
   const { records, startsHere } = branchLog(branchEntries);
   if (!startsHere) return null;
 
@@ -102,27 +125,26 @@ export function mirrorOfBranch(mirrorText: string, branchEntries: readonly Sessi
   if (start < 0) return null;
 
   // Lines before this branch's first entry belong to earlier sessions and stay.
-  const kept = lines.slice(0, start);
-  const abandoned: string[] = [];
+  let end = start;
   let next = 0;
-  let leftTheBranch = false;
-  for (let i = start; i < lines.length; i++) {
-    const record = parsed[i];
-    if (leftTheBranch) {
-      abandoned.push(lines[i]);
-    } else if (record === null || record.type === "hook") {
-      kept.push(lines[i]);
-    } else if (next < records.length && recordIdentity(record) === recordIdentity(records[next])) {
-      kept.push(lines[i]);
-      next++;
-    } else {
-      leftTheBranch = true;
-      abandoned.push(lines[i]);
-    }
+  for (; end < lines.length; end++) {
+    const record = parsed[end];
+    if (record === null || record.type === "hook") continue;
+    if (next >= records.length || recordIdentity(record) !== recordIdentity(records[next])) break;
+    next++;
   }
-  const missing = records.slice(next).map((record) => JSON.stringify(record));
-  if (abandoned.length === 0 && missing.length === 0) return null;
-  return { text: [...kept, ...missing].join("\n") + "\n", abandoned };
+  return {
+    kept: lines.slice(0, end),
+    removed: lines.slice(end),
+    missing: records.slice(next).map((record) => JSON.stringify(record)),
+  };
+}
+
+/** The runs recorded by these session entries, oldest first. */
+export function runsRecordedIn(entries: readonly SessionEntryLike[]): Array<{ run: number; status?: string; commit?: string }> {
+  return entries
+    .filter((entry) => entry.type === "custom" && entry.customType === RUN_ENTRY_TYPE && entry.data && typeof entry.data === "object")
+    .map((entry) => entry.data as { run: number; status?: string; commit?: string });
 }
 
 /** Serialize a reconstructed state back to JSONL text (for optional read-only mirror / HTML dashboard). */
