@@ -22,11 +22,12 @@ const CARD = {width: 1200, height: 630};
 const PAGE_WIDTH = 1080;
 const SUPERSAMPLING = 2;
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-// Entrance animations would be caught half-way, and the first figure's top edge would poke in at the bottom.
+// The card is the page's header and nothing else: entrance animations would be caught half-way,
+// and whatever follows the header would be cut off at the bottom edge.
 const STILL_HEADER = `<style>
 *, *::before, *::after { animation: none !important; transition: none !important; }
 .hero-enter, .reveal { opacity: 1 !important; transform: none !important; }
-.hero-figure { visibility: hidden; }
+article > header ~ * { visibility: hidden; }
 </style>`;
 
 requireMacWithChrome();
