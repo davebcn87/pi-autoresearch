@@ -48,8 +48,8 @@ test("compaction preserves failed attempts in counts without using them as basel
 test("create skill initializes before implementation and keeps failure history", async () => {
   const text = await readFile(new URL("../skills/autoresearch-create/SKILL.md", import.meta.url), "utf8");
   const setup = text.split("## Setup")[1].split("###")[0];
-  assert.match(setup, /1\.[\s\S]*call `experiment_init` immediately/);
-  assert.ok(setup.indexOf("experiment_init") < setup.indexOf("Create `autoresearch/"));
+  assert.match(setup, /1\.[\s\S]*call `experiment_set` immediately/);
+  assert.ok(setup.indexOf("experiment_set") < setup.indexOf("Create `autoresearch/"));
   assert.match(setup, /first successful run/);
   assert.match(setup, /neither establishes a baseline/);
 });

@@ -25,7 +25,7 @@ VARIABLES
     sent,        \* the last event it was sent
     pi,          \* idle | launch | turn | ended | failed | settling
     abort,       \* an abort of the run in flight was requested
-    tool,        \* experiment_run is executing
+    tool,        \* experiment is executing
     turnLogged,  \* an experiment really was logged in the turn in progress
     record,      \* the mode last recorded in the session: none | on | off | paused
     playbook,    \* .auto/prompt.md exists
@@ -98,7 +98,7 @@ AgentStart ==
     /\ pi' = "turn" /\ turnLogged' = FALSE
     /\ UNCHANGED <<loop, fx, sent, abort, tool, record, playbook, log, halted, dirty, observed, own, stolen>>
 
-\* The agent calls experiment_init. The tool only exists while the loop is on.
+\* The agent calls experiment_set. The tool only exists while the loop is on.
 Initialized ==
     /\ pi = "turn" /\ ~abort /\ ~tool /\ IsOn(loop)
     /\ \E reinit \in BOOLEAN :
@@ -106,7 +106,7 @@ Initialized ==
     /\ log' = TRUE /\ observed' = (observed /\ Files)
     /\ UNCHANGED <<pi, abort, tool, turnLogged, playbook, halted, dirty>>
 
-\* The agent calls experiment_run, which takes a while.
+\* The agent calls experiment, which takes a while.
 ToolStarts ==
     /\ pi = "turn" /\ ~abort /\ ~tool /\ IsOn(loop)
     /\ tool' = TRUE

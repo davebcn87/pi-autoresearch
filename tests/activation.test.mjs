@@ -12,7 +12,7 @@ import autoresearchExtension, {
 } from "../extensions/pi-autoresearch/index.ts";
 
 const ACTIVATION_ENTRY = "pi-autoresearch.activation";
-const AUTORESEARCH_TOOLS = ["experiment_init", "experiment_run"];
+const AUTORESEARCH_TOOLS = ["experiment", "experiment_set"];
 const FINALIZE_KICKOFF = { content: "/skill:autoresearch-finalize", options: { expandPromptTemplates: true } };
 
 function createHarness({ cwd, branch = [], initialActiveTools = [], busy = false }) {
@@ -254,7 +254,7 @@ for (const point of ["startup", "before_agent_start", "turn_end"]) {
     test(`${point} discovers ${artifact} session files and activates real tools`, async () => {
       const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-live-files-"));
       try {
-        const harness = createHarness({ cwd, busy: point === "turn_end" });
+        const harness = createHarness({ cwd, busy: point === "turn_end", branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
         if (point !== "startup") await harness.handlers.get("session_start")({}, harness.ctx);
         if (artifact === "log") await writeSameCwdLog(cwd);
         else {
@@ -386,21 +386,21 @@ for (const paused of [false, true]) {
 test("failed attempts leave baseline unset until the first kept measurement, including reload", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-first-success-"));
   try {
-    const harness = createHarness({ cwd });
-    await harness.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
+    await harness.tools.get("experiment_set").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
     assert.match(harness.widgets.at(-1).widget[0], /awaiting first successful baseline/);
-    const r1 = await harness.tools.get("experiment_run").execute("run0", { command: "exit 1", description: "crash", hypothesis: "test" }, undefined, undefined, harness.ctx);
+    const r1 = await harness.tools.get("experiment").execute("run0", { command: "exit 1", description: "crash", hypothesis: "test" }, undefined, undefined, harness.ctx);
     assert.equal(r1.details.experiment.status, "crash");
     assert.equal(r1.details.state.bestMetric, null);
 
     // Checks failure: write failing .auto/checks.sh (harness exec returns code 0 unless overridden, so use failing command first then passing)
-    const r2 = await harness.tools.get("experiment_run").execute("run1", { command: "exit 2", description: "crash2", hypothesis: "test" }, undefined, undefined, harness.ctx);
+    const r2 = await harness.tools.get("experiment").execute("run1", { command: "exit 2", description: "crash2", hypothesis: "test" }, undefined, undefined, harness.ctx);
     assert.equal(r2.details.state.bestMetric, null);
 
-    const r3 = await harness.tools.get("experiment_run").execute("run2", { command: "printf 'METRIC tps=12\\n'", description: "first success", hypothesis: "test" }, undefined, undefined, harness.ctx);
+    const r3 = await harness.tools.get("experiment").execute("run2", { command: "printf 'METRIC tps=12\\n'", description: "first success", hypothesis: "test" }, undefined, undefined, harness.ctx);
     assert.equal(r3.details.experiment.status, "keep");
     assert.equal(r3.details.state.bestMetric, 12);
-    const reloaded = createHarness({ cwd });
+    const reloaded = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await reloaded.handlers.get("session_start")({}, reloaded.ctx);
     const view = reloaded.widgets.at(-1).widget({}, PLAIN_THEME).render(120).join("\n");
     assert.match(view, /Baseline:.*12.*#3/);
@@ -414,8 +414,8 @@ test("iteration limits leave a playbook-backed loop visibly paused across reload
     await writeFile(join(cwd, ".auto/prompt.md"), "Optimize TPS\n");
     await writeFile(join(cwd, ".auto/config.json"), JSON.stringify({ maxIterations: 1 }));
     const harness = createHarness({ cwd });
-    await harness.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
-    await harness.tools.get("experiment_run").execute("run", { command: "printf 'METRIC tps=100\\n'", description: "measurement" }, undefined, undefined, harness.ctx);
+    await harness.tools.get("experiment_set").execute("init", { name: "TPS", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
+    await harness.tools.get("experiment").execute("run", { command: "printf 'METRIC tps=100\\n'", description: "measurement" }, undefined, undefined, harness.ctx);
     assert.match(harness.widgets.at(-1).widget.join("\n"), /autoresearch paused/);
     const reloaded = createHarness({ cwd, branch: harness.appendedEntries.map((entry) => ({ type: "custom", ...entry })) });
     await reloaded.handlers.get("session_start")({}, reloaded.ctx);
@@ -423,19 +423,19 @@ test("iteration limits leave a playbook-backed loop visibly paused across reload
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("experiment_run always emits automatic TIMING and persists untruncated optional spans", async () => {
+test("experiment always emits automatic TIMING and persists untruncated optional spans", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-timing-"));
   try {
-    const harness = createHarness({ cwd });
-    await harness.tools.get("experiment_init").execute("init", { name: "Timing", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, harness.ctx);
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
+    await harness.tools.get("experiment_set").execute("init", { name: "Timing", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, harness.ctx);
     await writeFile(join(cwd, ".auto/measure.sh"), "printf 'TIMING start build\\n'; printf 'line\\n%.0s' {1..2000}; printf 'TIMING end build\\nMETRIC tps=100\\n'\n");
-    const run = await harness.tools.get("experiment_run").execute("run", { command: "bash .auto/measure.sh", description: "first" }, undefined, undefined, harness.ctx);
-    assert.match(run.content[0].text, /TIMING start experiment_run \d+/);
-    assert.match(run.content[0].text, /TIMING end experiment_run \d+/);
+    const run = await harness.tools.get("experiment").execute("run", { command: "bash .auto/measure.sh", description: "first" }, undefined, undefined, harness.ctx);
+    assert.match(run.content[0].text, /TIMING start experiment \d+/);
+    assert.match(run.content[0].text, /TIMING end experiment \d+/);
     assert.ok(run.details.timing.spans.some((span) => span.name === "build"));
     assert.ok(run.details.experiment.timing.loopSeconds >= run.details.experiment.timing.runSeconds);
     assert.match(run.content[0].text, /Loop .* · run .* · longest:/);
-    const reloaded = createHarness({ cwd });
+    const reloaded = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await reloaded.handlers.get("session_start")({}, reloaded.ctx);
     const view = reloaded.widgets.at(-1).widget({}, PLAIN_THEME).render(160).join("\n");
     assert.match(view, /Loop .*longest:/);
@@ -446,13 +446,13 @@ test("failed run gets automatic timing, logs as crash, and never establishes bas
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-timing-fail-"));
   try {
     const harness = createHarness({ cwd });
-    await harness.tools.get("experiment_init").execute("init", { name: "Timing", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
-    const run = await harness.tools.get("experiment_run").execute("run", { command: "exit 1", description: "bad baseline" }, undefined, undefined, harness.ctx);
+    await harness.tools.get("experiment_set").execute("init", { name: "Timing", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
+    const run = await harness.tools.get("experiment").execute("run", { command: "exit 1", description: "bad baseline" }, undefined, undefined, harness.ctx);
     assert.equal(run.details.passed, false);
     assert.equal(run.details.logged, true);
     assert.equal(run.details.experiment.status, "crash");
     assert.equal(run.details.state.bestMetric, null);
-    assert.match(run.content[0].text, /TIMING end experiment_run/);
+    assert.match(run.content[0].text, /TIMING end experiment/);
     assert.ok(run.details.experiment.timing);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -461,32 +461,32 @@ test("timing end is emitted for timed-out and aborted commands too", async () =>
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-timing-abort-"));
   try {
     const harness = createHarness({ cwd });
-    await harness.tools.get("experiment_init").execute("init", { name: "Timing", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
+    await harness.tools.get("experiment_set").execute("init", { name: "Timing", metric_name: "tps", direction: "higher" }, undefined, undefined, harness.ctx);
     const command = `node -e 'console.log("ready"); setInterval(() => {}, 1000)'`;
-    const timedOut = await harness.tools.get("experiment_run").execute("timeout", { command, description: "hang", timeout_seconds: 0.01 }, undefined, undefined, harness.ctx);
+    const timedOut = await harness.tools.get("experiment").execute("timeout", { command, description: "hang", timeout_seconds: 0.01 }, undefined, undefined, harness.ctx);
     assert.equal(timedOut.details.timedOut, true);
     assert.equal(timedOut.details.experiment.status, "crash");
-    assert.match(timedOut.content[0].text, /TIMING end experiment_run/);
+    assert.match(timedOut.content[0].text, /TIMING end experiment/);
     const controller = new AbortController();
     const updates = [];
-    await assert.rejects(harness.tools.get("experiment_run").execute("abort", { command, description: "aborted" }, controller.signal, (update) => {
+    await assert.rejects(harness.tools.get("experiment").execute("abort", { command, description: "aborted" }, controller.signal, (update) => {
       updates.push(update);
       if (update.content[0]?.text.includes("ready")) controller.abort();
     }, harness.ctx), /aborted/);
-    assert.ok(updates.some((update) => /TIMING end experiment_run/.test(update.content[0]?.text)));
+    assert.ok(updates.some((update) => /TIMING end experiment/.test(update.content[0]?.text)));
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
 test("Progress appends overall delta after a baseline reset, including after reload", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-overall-"));
   try {
-    const harness = createHarness({ cwd });
-    const init = async () => harness.tools.get("experiment_init").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, harness.ctx);
-    const runMetric = async (metric) => harness.tools.get("experiment_run").execute("run", { command: `printf 'METRIC tps=${metric}\\n'`, description: "measurement" }, undefined, undefined, harness.ctx);
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
+    const init = async () => harness.tools.get("experiment_set").execute("init", { name: "TPS", metric_name: "tps", metric_unit: "tok/s", direction: "higher" }, undefined, undefined, harness.ctx);
+    const runMetric = async (metric) => harness.tools.get("experiment").execute("run", { command: `printf 'METRIC tps=${metric}\\n'`, description: "measurement" }, undefined, undefined, harness.ctx);
     await init(); await runMetric(100); await init(); await runMetric(300); await runMetric(400);
     const render = (value) => value.widgets.at(-1).widget({}, PLAIN_THEME).render(200).join("\n");
     assert.match(render(harness), /Progress:.*\(\+33.3%\).*\(\+300.0% from first baseline\)/);
-    const reloaded = createHarness({ cwd });
+    const reloaded = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await reloaded.handlers.get("session_start")({}, reloaded.ctx);
     assert.match(render(reloaded), /\(\+300.0% from first baseline\)/);
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -505,7 +505,7 @@ test("first-baseline comparison stays visible with the live metric name in narro
       { run: 3, metric: 179.547, status: "keep" },
       { run: 4, metric: 261.593, status: "keep" },
     ].map(JSON.stringify).join("\n") + "\n");
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     const widget = harness.widgets.at(-1).widget({}, PLAIN_THEME);
     for (const width of [20, 40, 60, 80, 120, 200]) {
@@ -518,9 +518,13 @@ test("first-baseline comparison stays visible with the live metric name in narro
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("same-cwd persisted logs still auto-activate autoresearch", () => {
+test("fresh Pi sessions in a directory with .auto/ stay off (no panel hijack) until opted in", () => {
   assert.equal(
     shouldAutoActivateAutoresearch("/repo", "/repo", true),
+    false,
+  );
+  assert.equal(
+    shouldAutoActivateAutoresearch("/repo", "/repo", true, true),
     true,
   );
 });
@@ -676,7 +680,7 @@ test("finalize stops an active loop and loads the finalize skill", async () => {
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     assert.deepEqual(harness.activeTools().sort(), AUTORESEARCH_TOOLS.sort());
 
@@ -697,9 +701,9 @@ test("Esc and exhausted native retries persist a pause without any restart messa
     try {
       await writeSameCwdLog(cwd);
       await writeFile(join(cwd, ".auto/prompt.md"), "Optimize latency\n");
-      const harness = createHarness({ cwd });
+      const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
       await harness.handlers.get("session_start")({}, harness.ctx);
-      await harness.tools.get("experiment_run").execute("run", { command: "printf 'METRIC runtime_ms=9\\n'", description: "measured" }, undefined, undefined, harness.ctx);
+      await harness.tools.get("experiment").execute("run", { command: "printf 'METRIC runtime_ms=9\\n'", description: "measured" }, undefined, undefined, harness.ctx);
       await harness.handlers.get("agent_end")({}, harness.ctx);
       assert.equal(harness.customMessages.length, 0);
       assert.equal(harness.sentMessages.length, 0);
@@ -737,7 +741,7 @@ test("manual session_compact pauses without launching another model request", as
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.handlers.get("session_compact")({ reason: "manual", willRetry: false }, harness.ctx);
 
@@ -755,7 +759,7 @@ test("overflow session_compact with willRetry does not double-resume", async () 
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd, busy: true });
+    const harness = createHarness({ cwd, busy: true, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.handlers.get("session_compact")({ reason: "overflow", willRetry: true }, harness.ctx);
     const settle = await harness.handlers.get("agent_before_settle")(
@@ -776,7 +780,7 @@ test("threshold compaction during a run defers resume to agent_before_settle", a
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd, busy: true });
+    const harness = createHarness({ cwd, busy: true, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.handlers.get("session_compact")({ reason: "threshold", willRetry: false }, harness.ctx);
     assert.equal(harness.customMessages.length, 0);
@@ -801,7 +805,7 @@ test("finalize clears pending compaction resume so agent_before_settle does not 
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd, busy: true });
+    const harness = createHarness({ cwd, busy: true, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.handlers.get("session_compact")({ reason: "threshold", willRetry: false }, harness.ctx);
     await harness.commands.get("autoresearch").handler("finalize", harness.ctx);
@@ -823,7 +827,7 @@ test("finalize aborts the in-flight iteration and starts the skill on a fresh tu
   try {
     await writeSameCwdLog(cwd);
 
-    const harness = createHarness({ cwd, busy: true });
+    const harness = createHarness({ cwd, busy: true, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.commands.get("autoresearch").handler("finalize", harness.ctx);
 
@@ -1002,7 +1006,10 @@ async function renderDashboardWidgetWithShortcuts(cwd, shortcuts) {
     // Guards against reading the developer's own shortcut config.
     assert.equal(getAgentDir(), agentDir);
 
-    const harness = createHarness({ cwd });
+    const harness = createHarness({
+      cwd,
+      branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }],
+    });
     await harness.handlers.get("session_start")({}, harness.ctx);
     return harness.widgets.at(-1).widget({}, PLAIN_THEME).render(120).join("\n");
   } finally {
@@ -1077,7 +1084,7 @@ for (const [label, command] of [
   ["crash", "exit 1"],
 ]) {
   for (const limitReached of [false, true]) {
-    test(`experiment_run ${label} ${limitReached ? "stops without" : "includes"} the discard reminder`, async () => {
+    test(`experiment ${label} ${limitReached ? "stops without" : "includes"} the discard reminder`, async () => {
       const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-reminder-"));
       try {
         await mkdir(join(cwd, ".auto"), { recursive: true });
@@ -1089,10 +1096,10 @@ for (const [label, command] of [
         if (limitReached) {
           await writeFile(join(cwd, ".auto", "config.json"), JSON.stringify({ maxIterations: 3 }));
         }
-        const harness = createHarness({ cwd });
+        const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
         await harness.handlers.get("session_start")({}, harness.ctx);
 
-        const result = await harness.tools.get("experiment_run").execute("test", {
+        const result = await harness.tools.get("experiment").execute("test", {
           command,
           description: "test experiment",
           hypothesis: "test hypothesis",
@@ -1100,7 +1107,7 @@ for (const [label, command] of [
         }, undefined, undefined, harness.ctx);
         assert.equal(result.details.experiment.status, label);
         const text = result.content[0].text;
-        const rendered = harness.tools.get("experiment_run").renderResult(
+        const rendered = harness.tools.get("experiment").renderResult(
           result, { expanded: false, isPartial: false }, { fg: (_color, text) => text },
         ).render(100).join("\n");
         assert.match(rendered, /↻ Revisiting #1/);
@@ -1135,7 +1142,7 @@ test("invoking or reading any active autoresearch skill (create/hooks, not final
         { toolName: "read", input: { path: `/any/skills/${skill}/SKILL.md` } },
         harness.ctx,
       );
-      assert.deepEqual(harness.activeTools().sort(), ["experiment_init", "experiment_run"]);
+      assert.deepEqual(harness.activeTools().sort(), ["experiment", "experiment_set"]);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -1149,14 +1156,14 @@ test("invoking or reading any active autoresearch skill (create/hooks, not final
     const harness = createHarness({ cwd: pausedCwd });
     await harness.handlers.get("session_start")({}, harness.ctx);
     await harness.commands.get("autoresearch").handler("pause", harness.ctx);
-    assert.deepEqual(harness.activeTools().sort(), ["experiment_init", "experiment_run"]);
+    assert.deepEqual(harness.activeTools().sort(), ["experiment", "experiment_set"]);
     assert.equal(harness.statuses.at(-1)?.value, "autoresearch paused");
 
     await harness.handlers.get("tool_call")(
       { toolName: "read", input: { path: "/any/skills/autoresearch-create/SKILL.md" } },
       harness.ctx,
     );
-    assert.deepEqual(harness.activeTools().sort(), ["experiment_init", "experiment_run"]);
+    assert.deepEqual(harness.activeTools().sort(), ["experiment", "experiment_set"]);
     assert.equal(harness.statuses.at(-1)?.value, undefined, "paused status must be cleared");
     assert.equal(harness.appendedEntries.at(-1)?.data?.active, true);
   } finally {
@@ -1183,7 +1190,7 @@ test("before_agent_start system prompt section is cache-invariant when .auto/ide
   try {
     await mkdir(join(cwd, ".auto"), { recursive: true });
     await writeFile(join(cwd, ".auto", "prompt.md"), "# rules\n");
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
 
     const ev1 = { prompt: "go", systemPrompt: "base", systemPromptOptions: { sections: {} } };
@@ -1202,10 +1209,10 @@ test("before_agent_start system prompt section is cache-invariant when .auto/ide
   }
 });
 
-test("experiment_run leaves ordinary results unchanged and ignores malformed revisit annotations", () => {
+test("experiment leaves ordinary results unchanged and ignores malformed revisit annotations", () => {
   const harness = createHarness({ cwd: "/unused" });
   const { details } = staleLogExperimentEntry().message;
-  const render = (asi) => harness.tools.get("experiment_run").renderResult({
+  const render = (asi) => harness.tools.get("experiment").renderResult({
     content: [],
     details: { durationSeconds: 1, tailOutput: "", checksPass: null, checksTimedOut: false, checksOutput: "", checksDuration: 0, parsedPrimary: 10, metricName: "runtime_ms", metricUnit: "ms", ...details, experiment: { ...details.state.results[0], asi } },
   }, { expanded: false, isPartial: false }, { fg: (_color, text) => text }).render(100);
@@ -1217,10 +1224,10 @@ test("experiment_run leaves ordinary results unchanged and ignores malformed rev
   }
 });
 
-test("experiment_run revisit label wraps within narrow terminal widths", () => {
+test("experiment revisit label wraps within narrow terminal widths", () => {
   const harness = createHarness({ cwd: "/unused" });
   const { details } = staleLogExperimentEntry().message;
-  const component = harness.tools.get("experiment_run").renderResult({
+  const component = harness.tools.get("experiment").renderResult({
     content: [],
     details: { durationSeconds: 1, tailOutput: "", checksPass: null, checksTimedOut: false, checksOutput: "", checksDuration: 0, parsedPrimary: 10, metricName: "runtime_ms", metricUnit: "ms", ...details, experiment: { ...details.state.results[0], asi: { revisits_run: 5 } } },
   }, { expanded: false, isPartial: false }, { fg: (_color, text) => text });
@@ -1268,7 +1275,7 @@ test("before_agent_start mutates systemPromptOptions.sections without forcing sy
 
   try {
     await writeSameCwdLog(cwd);
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
 
     const sections = {};
@@ -1296,7 +1303,7 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
 
   try {
     await writeSameCwdLog(cwd);
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
 
     // Chat-only turn: no experiment logged -> no auto-resume.
@@ -1307,7 +1314,7 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     assert.equal(chatSettle, undefined);
 
     // Run an experiment during this run.
-    await harness.tools.get("experiment_run").execute("t1", {
+    await harness.tools.get("experiment").execute("t1", {
       command: "printf 'METRIC runtime_ms=9\\n'",
       description: "faster",
       hypothesis: "cache hot path",
@@ -1324,7 +1331,7 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     assert.match(harness.widgets.at(-1).widget.join("\n"), /autoresearch paused/);
     // Only an explicit resume re-enables the loop after cancellation.
     await harness.commands.get("autoresearch").handler("resume", harness.ctx);
-    await harness.tools.get("experiment_run").execute("t2", {
+    await harness.tools.get("experiment").execute("t2", {
       command: "printf 'METRIC runtime_ms=8\\n'",
       description: "even faster",
       hypothesis: "eliminate allocation",
@@ -1341,7 +1348,7 @@ test("agent_before_settle resumes after logged experiments and skips chat-only o
     assert.equal(harness.customMessages.length, 0);
 
     // When Pi already has runnable context (e.g., queued message / non-assistant tail), no hidden message is added.
-    await harness.tools.get("experiment_run").execute("t3", {
+    await harness.tools.get("experiment").execute("t3", {
       command: "printf 'METRIC runtime_ms=7\\n'",
       description: "faster still",
       hypothesis: "zero-copy",
@@ -1392,11 +1399,11 @@ test("compactEvery triggers deterministic compaction draft with firstKeptEntryId
     await writeSameCwdLog(cwd);
     await writeFile(join(cwd, ".auto", "config.json"), JSON.stringify({ compactEvery: 2 }) + "\n");
 
-    const harness = createHarness({ cwd });
+    const harness = createHarness({ cwd, branch: [{ type: "custom", customType: "pi-autoresearch.activation", data: { version: 1, workDir: cwd, active: true } }] });
     await harness.handlers.get("session_start")({}, harness.ctx);
 
     // 1st experiment: below cadence -> no compaction draft.
-    await harness.tools.get("experiment_run").execute("t1", {
+    await harness.tools.get("experiment").execute("t1", {
       command: "printf 'METRIC runtime_ms=9\\n'",
       description: "first",
       hypothesis: "h1",
@@ -1408,7 +1415,7 @@ test("compactEvery triggers deterministic compaction draft with firstKeptEntryId
     assert.equal(turn1, undefined);
 
     // 2nd experiment: hits compactEvery=2 -> compaction + native continuation.
-    await harness.tools.get("experiment_run").execute("t2", {
+    await harness.tools.get("experiment").execute("t2", {
       command: "printf 'METRIC runtime_ms=8\\n'",
       description: "second",
       hypothesis: "h2",

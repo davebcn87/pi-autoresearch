@@ -118,7 +118,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
     };
 
     // Init 2-objective full Pareto frontier session
-    const initRes = await tools.get("experiment_init").execute("init", {
+    const initRes = await tools.get("experiment_set").execute("init", {
       name: "GB300 Pareto",
       metric_name: "c1_tps",
       strategy: "pareto",
@@ -131,7 +131,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 1: baseline -> frontier has run-1
     await writeFile(join(cwd, "app.txt"), "baseline\n");
-    const r1 = await tools.get("experiment_run").execute("r1", {
+    const r1 = await tools.get("experiment").execute("r1", {
       command: "printf 'METRIC c1_tps=400\\nMETRIC ttft_ms=120\\n'",
       description: "baseline",
       hypothesis: "baseline",
@@ -141,7 +141,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 2: specialist A (faster c1_tps, slightly slower ttft_ms) -> coexists with run-1 + crossover tip!
     await writeFile(join(cwd, "app.txt"), "spec-a\n");
-    const r2 = await tools.get("experiment_run").execute("r2", {
+    const r2 = await tools.get("experiment").execute("r2", {
       command: "printf 'METRIC c1_tps=450\\nMETRIC ttft_ms=130\\n'",
       description: "fast decode",
       hypothesis: "cuda graph",
@@ -164,7 +164,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 3: dominated by run-1 on both -> discarded, branches untouched
     await writeFile(join(cwd, "app.txt"), "dominated\n");
-    const r3 = await tools.get("experiment_run").execute("r3", {
+    const r3 = await tools.get("experiment").execute("r3", {
       command: "printf 'METRIC c1_tps=380\\nMETRIC ttft_ms=140\\n'",
       description: "slower all around",
       hypothesis: "bad tweak",
@@ -177,7 +177,7 @@ test("end-to-end Pareto mode manages autoresearch/frontier/run-* git branches, c
 
     // Run 4: unified crossover beats both run-1 and run-2 -> prunes BOTH dominated branches!
     await writeFile(join(cwd, "app.txt"), "unified\n");
-    const r4 = await tools.get("experiment_run").execute("r4", {
+    const r4 = await tools.get("experiment").execute("r4", {
       command: "printf 'METRIC c1_tps=460\\nMETRIC ttft_ms=90\\n'",
       description: "unified fast decode + fast prefill",
       hypothesis: "combine #1 and #2",
@@ -224,4 +224,75 @@ test("default weighted geomean Pareto knee rejects zero/cliff regressions, respe
   const scoreEqual = computeGeoMeanScore({ c1_decode_tps: 436, c4_agg_decode_tps: 490, prefill_tps: 22583.7 }, base.values, objectives);
   const scoreWeighted = computeGeoMeanScore({ c1_decode_tps: 436, c4_agg_decode_tps: 490, prefill_tps: 22583.7 }, base.values, weightedObjectives);
   assert.ok(scoreWeighted.deltaPct > scoreEqual.deltaPct, "3x weight on c1 should boost knee score");
+});
+
+test("experiment_set supports ignore_runs, unignore_runs, and self-pause/self-resume", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-expset-"));
+  try {
+    const branchEntries = [];
+    const tools = new Map();
+    const statuses = [];
+    const pi = {
+      registerTool(def) { tools.set(def.name, def); },
+      registerCommand() {},
+      registerShortcut() {},
+      on() {},
+      appendEntry(customType, data) { branchEntries.push({ type: "custom", customType, data }); },
+      sendUserMessage() {},
+      getActiveTools() { return [...tools.keys()]; },
+      setActiveTools() {},
+      exec: async () => ({ code: 0, stdout: "abc1234\n", stderr: "" }),
+    };
+    autoresearchExtension(pi);
+    const ctx = {
+      cwd,
+      hasUI: true,
+      mode: "tui",
+      sessionManager: {
+        getSessionId: () => "expset-test",
+        getSessionFile: () => null,
+        getBranch: () => branchEntries,
+        getEntries: () => branchEntries,
+      },
+      ui: {
+        notify() {},
+        setStatus(name, value) { statuses.push({ name, value }); },
+        setWidget() {},
+      },
+    };
+
+    await tools.get("experiment_set").execute("init", {
+      name: "Hygiene Test",
+      objectives: [{ name: "tps", unit: "tok/s", direction: "higher" }],
+    }, undefined, undefined, ctx);
+
+    // Run 1: lucky jitter 500; Run 2: real 400
+    await tools.get("experiment").execute("r1", {
+      command: "printf 'METRIC tps=500\\n'",
+      description: "jittery baseline",
+    }, undefined, undefined, ctx);
+    await tools.get("experiment").execute("r2", {
+      command: "printf 'METRIC tps=400\\n'",
+      description: "real run",
+    }, undefined, undefined, ctx);
+
+    // Ignore #1 with reason -> #1 excluded from baseline/best; self-pause -> mode=paused; self-resume -> mode=on
+    const ig = await tools.get("experiment_set").execute("ig", {
+      ignore_runs: [{ run: 1, reason: "thermal spike jitter" }],
+      mode: "paused",
+    }, undefined, undefined, ctx);
+    assert.match(ig.content[0].text, /ignored #1 \(thermal spike jitter\)/);
+    assert.match(ig.content[0].text, /mode=paused/);
+    assert.equal(statuses.at(-1)?.value, "autoresearch paused");
+
+    const res = await tools.get("experiment_set").execute("res", {
+      unignore_runs: [1],
+      mode: "on",
+    }, undefined, undefined, ctx);
+    assert.match(res.content[0].text, /unignored #1/);
+    assert.match(res.content[0].text, /mode=on/);
+    assert.equal(statuses.at(-1)?.value, undefined);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

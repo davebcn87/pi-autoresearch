@@ -22,6 +22,7 @@ import {
 
 export const CONFIG_ENTRY_TYPE = "autoresearch-config";
 export const RUN_ENTRY_TYPE = "autoresearch-run";
+export const IGNORE_ENTRY_TYPE = "autoresearch-ignore";
 
 export interface SessionEntryLike {
   type?: string;
@@ -45,6 +46,8 @@ export function reconstructFromSessionBranch(
       hasConfig = true;
       lines.push(JSON.stringify({ type: "config", ...(entry.data as Record<string, unknown>) }));
     } else if (entry.customType === RUN_ENTRY_TYPE) {
+      lines.push(JSON.stringify(entry.data));
+    } else if (entry.customType === IGNORE_ENTRY_TYPE) {
       lines.push(JSON.stringify(entry.data));
     }
   }

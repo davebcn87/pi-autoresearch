@@ -181,7 +181,7 @@ test("the iteration limit stops the loop, or pauses it when a playbook exists", 
 });
 
 test("an experiment logged after the loop was paused or stopped leaves the user's decision alone", () => {
-  // Found by TLC (ReloadKeepsMode): pause while experiment_run is finishing the last allowed run.
+  // Found by TLC (ReloadKeepsMode): pause while experiment is finishing the last allowed run.
   const pausedState = step(running(), { type: "pause_requested", busy: true })[0];
   const stoppingState = step(running(), { type: "off_requested", busy: true, playbook: false })[0];
   for (const state of [pausedState, stoppingState, init()]) {

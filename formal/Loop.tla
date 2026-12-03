@@ -158,7 +158,7 @@ OnInitialized(s, e) ==
     To(IF e.reinit THEN [on EXCEPT !.sinceCompaction = 0] ELSE on,
        IF IsOn(s) THEN <<Record("on")>> ELSE <<Record("on"), Announce>>)
 
-\* A experiment_run still in flight when the loop was paused or stopped changes
+\* A experiment still in flight when the loop was paused or stopped changes
 \* nothing. An iteration limit must not leave a playbook-backed loop silently off.
 OnLogged(s, e) ==
     IF ~IsOn(s) THEN Stay(s)

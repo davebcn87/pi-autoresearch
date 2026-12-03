@@ -10,6 +10,11 @@ export interface AutoresearchConfigEntry extends JsonlEntry {
   metricUnit?: string;
   bestDirection?: "lower" | "higher";
   objectives?: ObjectiveDef[];
+  selectionStrategy?: "geomean" | "pareto";
+  maxRegressionPercent?: number | null;
+  maxIterations?: number | null;
+  experimentTimeGoalSeconds?: number;
+  resetBaseline?: boolean;
 }
 
 export interface AutoresearchRunEntry extends JsonlEntry {
@@ -37,6 +42,8 @@ export interface ReconstructedRun {
   metricName?: string;
   metricUnit?: string;
   direction?: "lower" | "higher";
+  ignored?: boolean;
+  ignoreReason?: string;
 }
 
 export interface ReconstructedJsonlState {
@@ -45,24 +52,28 @@ export interface ReconstructedJsonlState {
   metricUnit: string;
   bestDirection: "lower" | "higher";
   objectives: ObjectiveDef[];
+  selectionStrategy?: "geomean" | "pareto";
+  maxRegressionPercent?: number | null;
+  maxIterations?: number | null;
+  experimentTimeGoalSeconds?: number;
   currentSegment: number;
   results: ReconstructedRun[];
   secondaryMetrics: ReconstructedMetricDef[];
 }
 
-/** The first kept, finite measurement is the baseline; failures never are. */
-export function firstSuccessfulRun<T extends { segment: number; status: string; metric: number }>(
+/** The first non-ignored kept, finite measurement is the baseline; failures never are. */
+export function firstSuccessfulRun<T extends { segment: number; status: string; metric: number; ignored?: boolean }>(
   runs: readonly T[],
   segment: number,
 ): T | undefined {
-  return runs.find((run) => run.segment === segment && run.status === "keep" && Number.isFinite(run.metric));
+  return runs.find((run) => !run.ignored && run.segment === segment && run.status === "keep" && Number.isFinite(run.metric));
 }
 
 /** Compare resets only when metric identity, unit and direction still agree. */
-export function firstComparableBaseline<T extends { status: string; metric: number; segment: number; metricName?: string; metricUnit?: string; direction?: string }>(
+export function firstComparableBaseline<T extends { status: string; metric: number; segment: number; ignored?: boolean; metricName?: string; metricUnit?: string; direction?: string }>(
   runs: readonly T[], metricName: string, metricUnit: string, direction: string,
 ): T | undefined {
-  return runs.find((run) => run.status === "keep" && Number.isFinite(run.metric) &&
+  return runs.find((run) => !run.ignored && run.status === "keep" && Number.isFinite(run.metric) &&
     run.metricName === metricName && run.metricUnit === metricUnit && run.direction === direction);
 }
 
@@ -143,8 +154,24 @@ function updateConfig(state: ReconstructedJsonlState, entry: AutoresearchConfigE
   if (typeof entry.name === "string") state.name = entry.name;
   if (typeof entry.metricName === "string") state.metricName = entry.metricName;
   if (typeof entry.metricUnit === "string") state.metricUnit = entry.metricUnit;
-  state.bestDirection = directionFrom(entry.bestDirection);
-  state.objectives = objectivesFrom(entry.objectives);
+  if (entry.bestDirection === "lower" || entry.bestDirection === "higher") {
+    state.bestDirection = entry.bestDirection;
+  }
+  if (Array.isArray(entry.objectives)) {
+    state.objectives = objectivesFrom(entry.objectives);
+  }
+  if (entry.selectionStrategy === "geomean" || entry.selectionStrategy === "pareto") {
+    state.selectionStrategy = entry.selectionStrategy;
+  }
+  if (entry.maxRegressionPercent === null || (typeof entry.maxRegressionPercent === "number" && entry.maxRegressionPercent > 0)) {
+    state.maxRegressionPercent = entry.maxRegressionPercent;
+  }
+  if (entry.maxIterations === null || (typeof entry.maxIterations === "number" && entry.maxIterations > 0)) {
+    state.maxIterations = entry.maxIterations;
+  }
+  if (typeof entry.experimentTimeGoalSeconds === "number" && entry.experimentTimeGoalSeconds > 0) {
+    state.experimentTimeGoalSeconds = entry.experimentTimeGoalSeconds;
+  }
 }
 
 function nextSegment(state: ReconstructedJsonlState, segment: number): number {
@@ -218,9 +245,28 @@ export function reconstructJsonlState(jsonlContent: string): ReconstructedJsonlS
     if (!entry) continue;
 
     if (isAutoresearchConfigEntry(entry)) {
+      const shouldReset = entry.resetBaseline !== false;
       updateConfig(state, entry);
-      segment = nextSegment(state, segment);
-      state.currentSegment = segment;
+      if (shouldReset) {
+        segment = nextSegment(state, segment);
+        state.currentSegment = segment;
+      }
+      continue;
+    }
+    if (entry.type === "ignore" && typeof entry.run === "number") {
+      const target = state.results.find((r) => r.run === entry.run);
+      if (target) {
+        target.ignored = true;
+        target.ignoreReason = typeof entry.reason === "string" ? entry.reason : undefined;
+      }
+      continue;
+    }
+    if (entry.type === "unignore" && typeof entry.run === "number") {
+      const target = state.results.find((r) => r.run === entry.run);
+      if (target) {
+        target.ignored = false;
+        target.ignoreReason = undefined;
+      }
       continue;
     }
 

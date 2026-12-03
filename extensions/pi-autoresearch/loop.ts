@@ -367,7 +367,7 @@ export function stepWithin(limits: Limits): (state: State, event: Event) => Tran
     ];
   }
 
-  // A experiment_run still in flight when the loop was paused or stopped logs
+  // A experiment still in flight when the loop was paused or stopped logs
   // its result and never gets here: the user's decision stands.
   function logged(state: On, limitReached: boolean, playbook: boolean): Transition {
     if (limitReached) {
