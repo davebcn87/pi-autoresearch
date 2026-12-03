@@ -7,6 +7,7 @@ import autoresearchExtension from "../extensions/pi-autoresearch/index.ts";
 import {
   CONFIG_ENTRY_TYPE,
   RUN_ENTRY_TYPE,
+  mirrorOfBranch,
   reconstructFromSessionBranch,
 } from "../extensions/pi-autoresearch/session-log.ts";
 
@@ -118,4 +119,61 @@ test("a settings-only entry does not hide the history kept in .auto/log.jsonl", 
     { type: "custom", customType: RUN_ENTRY_TYPE, data: { run: 9, metric: 1, status: "keep" } },
   ];
   assert.equal(reconstructFromSessionBranch(continuedSession), null);
+});
+
+const custom = (customType, data) => ({ type: "custom", customType, data });
+const START = { name: "Two goals", metricName: "solo_tps" };
+const run = (number) => ({ run: number, metric: number, status: "keep", timestamp: 1000 + number });
+const fileOf = (...records) => records.map((record) => JSON.stringify(record)).join("\n") + "\n";
+const linesOf = (text) => text.trim().split("\n").map((line) => JSON.parse(line));
+
+test("after a rewind the mirror holds the branch, keeps hook entries and learnings, and reports what was left", () => {
+  const hook = { type: "hook", stage: "after", exit_code: 0 };
+  const runOneWithLearning = { ...run(1), asi: { learning: "cache was cold" } };
+  const mirror = fileOf({ type: "config", ...START }, runOneWithLearning, hook, run(2), run(3));
+  const rewoundToRunOne = [custom(CONFIG_ENTRY_TYPE, START), custom(RUN_ENTRY_TYPE, run(1))];
+
+  const result = mirrorOfBranch(mirror, rewoundToRunOne);
+
+  assert.deepEqual(linesOf(result.text), [{ type: "config", ...START }, runOneWithLearning, hook]);
+  assert.deepEqual(result.abandoned.map((line) => JSON.parse(line)), [run(2), run(3)]);
+});
+
+test("the mirror gains the entries of the branch it is missing", () => {
+  const mirror = fileOf({ type: "config", ...START }, run(1));
+  const branch = [custom(CONFIG_ENTRY_TYPE, START), custom(RUN_ENTRY_TYPE, run(1)), custom(RUN_ENTRY_TYPE, run(2))];
+
+  const result = mirrorOfBranch(mirror, branch);
+
+  assert.deepEqual(linesOf(result.text), [{ type: "config", ...START }, run(1), run(2)]);
+  assert.deepEqual(result.abandoned, []);
+});
+
+test("history from earlier sessions stays in the mirror, and a mirror this branch did not write is left alone", () => {
+  const earlier = { type: "config", name: "Earlier session", metricName: "build_s" };
+  const branch = [custom(CONFIG_ENTRY_TYPE, START), custom(RUN_ENTRY_TYPE, run(1))];
+
+  const continued = mirrorOfBranch(fileOf(earlier, run(7), { type: "config", ...START }, run(1), run(2)), branch);
+  assert.deepEqual(linesOf(continued.text), [earlier, run(7), { type: "config", ...START }, run(1)]);
+
+  assert.equal(mirrorOfBranch(fileOf(earlier, run(7)), branch), null);
+  assert.equal(mirrorOfBranch(fileOf({ type: "config", ...START }, run(1)), branch), null);
+});
+
+test("moving back in the session tree takes the abandoned runs out of .auto/log.jsonl and sets them aside", async () => {
+  await withSession(async (session) => {
+    await startWithOneRun(session);
+    const afterTheBaseline = session.branch.length;
+    await session.call("experiment", { command: "printf 'METRIC solo_tps=410\\nMETRIC crowd_tps=350\\n'", description: "abandoned idea" });
+    const logFile = join(session.cwd, ".auto", "log.jsonl");
+    assert.equal(linesOf(await readFile(logFile, "utf-8")).filter((entry) => entry.run).length, 2);
+
+    session.branch.length = afterTheBaseline;
+    await session.handlers.get("session_tree")({ type: "session_tree" }, session.ctx);
+
+    const runsInLog = linesOf(await readFile(logFile, "utf-8")).filter((entry) => entry.run);
+    assert.deepEqual(runsInLog.map((entry) => entry.description), ["baseline"]);
+    const setAside = linesOf(await readFile(join(session.cwd, ".auto", "log.abandoned.jsonl"), "utf-8"));
+    assert.deepEqual(setAside.map((entry) => entry.description), ["abandoned idea"]);
+  });
 });

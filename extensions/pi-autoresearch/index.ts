@@ -79,7 +79,9 @@ import {
   IGNORE_ENTRY_TYPE,
   RUN_ENTRY_TYPE,
   ensureAutoGitExcluded,
+  mirrorOfBranch,
   reconstructFromSessionBranch,
+  type SessionEntryLike,
 } from "./session-log.ts";
 export { resolveSecondaryDirection, projectLog, selectExperimentTips };
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
@@ -700,6 +702,28 @@ function restoreSettingsFile(cwd: string, recorded: ReturnType<typeof reconstruc
     });
   } catch {
     // best-effort: the file keeps its current settings
+  }
+}
+
+const ABANDONED_LOG_NAME = "log.abandoned.jsonl";
+
+/**
+ * After a move in the session tree, make `.auto/log.jsonl` hold the branch the session is now on,
+ * so the dashboard, the compaction summary and finalize stop seeing the runs that were left behind.
+ * Those runs are appended to `.auto/log.abandoned.jsonl` first: nothing measured is deleted.
+ */
+function trimMirrorToBranch(workDir: string, branchEntries: readonly SessionEntryLike[]): void {
+  const mirrorPath = autoresearchJsonlPath(workDir);
+  try {
+    if (!fs.existsSync(mirrorPath)) return;
+    const mirror = mirrorOfBranch(fs.readFileSync(mirrorPath, "utf-8"), branchEntries);
+    if (!mirror) return;
+    if (mirror.abandoned.length > 0) {
+      fs.appendFileSync(path.join(path.dirname(mirrorPath), ABANDONED_LOG_NAME), mirror.abandoned.join("\n") + "\n");
+    }
+    fs.writeFileSync(mirrorPath, mirror.text);
+  } catch {
+    // best-effort: a stale mirror is better than a failed session restore
   }
 }
 
@@ -1651,7 +1675,9 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
 
     const mode = paused ? "paused" : "OFF";
     const deletedPaths: string[] = [];
-    for (const jsonlPath of Object.values(sessionFileCandidates(workDir, "log"))) {
+    const logPaths = Object.values(sessionFileCandidates(workDir, "log"));
+    const abandonedPath = path.join(path.dirname(autoresearchJsonlPath(workDir)), ABANDONED_LOG_NAME);
+    for (const jsonlPath of [...logPaths, abandonedPath]) {
       if (!fs.existsSync(jsonlPath)) continue;
       const shown = path.relative(workDir, jsonlPath) || path.basename(jsonlPath);
       try {
@@ -1973,7 +1999,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
   // State reconstruction
   // -----------------------------------------------------------------------
 
-  const reloadExperimentData = (ctx: ExtensionContext, settingsFromLog = false): void => {
+  const reloadExperimentData = (ctx: ExtensionContext, movedInTree = false): void => {
     const runtime = getRuntime(ctx);
     runtime.state = createExperimentState();
 
@@ -1991,7 +2017,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }>;
     let loadedFromSessionOrJsonl = false;
     const applyReconstructed = (reconstructed: ReturnType<typeof reconstructJsonlState>) => {
-      if (settingsFromLog) restoreSettingsFile(ctx.cwd, reconstructed);
+      if (movedInTree) restoreSettingsFile(ctx.cwd, reconstructed);
       state.name = reconstructed.name;
       state.metricName = reconstructed.metricName;
       state.metricUnit = reconstructed.metricUnit;
@@ -2013,6 +2039,10 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
     };
 
+    if (movedInTree) {
+      trimMirrorToBranch(workDir, branchEntries);
+      broadcastDashboardUpdate(workDir);
+    }
     const fromBranch = reconstructFromSessionBranch(branchEntries);
     if (fromBranch) {
       applyReconstructed(fromBranch);
@@ -2075,8 +2105,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     return lastActivation?.paused && files ? "paused" : "off";
   };
 
-  const restoreSession = async (ctx: ExtensionContext, settingsFromLog = false): Promise<void> => {
-    reloadExperimentData(ctx, settingsFromLog);
+  const restoreSession = async (ctx: ExtensionContext, movedInTree = false): Promise<void> => {
+    reloadExperimentData(ctx, movedInTree);
     const files = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
     await dispatch(ctx, { type: "session_restored", mode: restoredMode(ctx, files), files });
     updateWidget(ctx);

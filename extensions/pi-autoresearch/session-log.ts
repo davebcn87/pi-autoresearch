@@ -37,25 +37,92 @@ export interface SessionEntryLike {
 export function reconstructFromSessionBranch(
   branchEntries: readonly SessionEntryLike[],
 ): ReconstructedJsonlState | null {
-  const lines: string[] = [];
-  let hasConfig = false;
+  const log = branchLog(branchEntries);
+  // Runs without a config continue a log that started in another session: the on-disk log holds all of it.
+  if (!log.startsHere) return null;
+  return reconstructJsonlState(log.records.map((record) => JSON.stringify(record)).join("\n"));
+}
+
+type LogRecord = Record<string, unknown>;
+
+/** The branch's autoresearch entries, in the shape `.auto/log.jsonl` mirrors them. */
+function branchLog(branchEntries: readonly SessionEntryLike[]): { records: LogRecord[]; startsHere: boolean } {
+  const records: LogRecord[] = [];
+  let startsHere = false;
 
   for (const entry of branchEntries) {
     if (entry.type !== "custom" || !entry.data || typeof entry.data !== "object") continue;
+    const data = entry.data as LogRecord;
     if (entry.customType === CONFIG_ENTRY_TYPE) {
       // A settings-only entry does not start a log, so it must not hide the on-disk history either.
-      if ((entry.data as { resetBaseline?: unknown }).resetBaseline !== false) hasConfig = true;
-      lines.push(JSON.stringify({ type: "config", ...(entry.data as Record<string, unknown>) }));
-    } else if (entry.customType === RUN_ENTRY_TYPE) {
-      lines.push(JSON.stringify(entry.data));
-    } else if (entry.customType === IGNORE_ENTRY_TYPE) {
-      lines.push(JSON.stringify(entry.data));
+      if (data.resetBaseline !== false) startsHere = true;
+      records.push({ type: "config", ...data });
+    } else if (entry.customType === RUN_ENTRY_TYPE || entry.customType === IGNORE_ENTRY_TYPE) {
+      records.push(data);
     }
   }
+  return { records, startsHere };
+}
 
-  // Runs without a config continue a log that started in another session: the on-disk log holds all of it.
-  if (!hasConfig) return null;
-  return reconstructJsonlState(lines.join("\n"));
+/** A run keeps its identity when the mirror annotates it with a later learning; other records must match exactly. */
+function recordIdentity(record: LogRecord): string {
+  const isRun = record.type === undefined && typeof record.run === "number";
+  return isRun ? `run:${record.run}:${record.timestamp}` : JSON.stringify(record);
+}
+
+function parsedLine(line: string): LogRecord | null {
+  try {
+    const value = JSON.parse(line);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface MirrorOfBranch {
+  /** The mirror's new content: what the branch still holds, with hook entries and learnings kept. */
+  text: string;
+  /** Lines the branch no longer holds, in file order, for the caller to set aside. */
+  abandoned: string[];
+}
+
+/**
+ * What `.auto/log.jsonl` should hold once the session has moved to `branchEntries`.
+ * Returns `null` when the mirror already matches, or when this branch did not write it
+ * (its first entry is absent), in which case the file is left alone.
+ */
+export function mirrorOfBranch(mirrorText: string, branchEntries: readonly SessionEntryLike[]): MirrorOfBranch | null {
+  const { records, startsHere } = branchLog(branchEntries);
+  if (!startsHere) return null;
+
+  const lines = mirrorText.split("\n").filter((line) => line.trim());
+  const parsed = lines.map(parsedLine);
+  const firstIdentity = recordIdentity(records[0]);
+  const start = parsed.findIndex((record) => record !== null && recordIdentity(record) === firstIdentity);
+  if (start < 0) return null;
+
+  // Lines before this branch's first entry belong to earlier sessions and stay.
+  const kept = lines.slice(0, start);
+  const abandoned: string[] = [];
+  let next = 0;
+  let leftTheBranch = false;
+  for (let i = start; i < lines.length; i++) {
+    const record = parsed[i];
+    if (leftTheBranch) {
+      abandoned.push(lines[i]);
+    } else if (record === null || record.type === "hook") {
+      kept.push(lines[i]);
+    } else if (next < records.length && recordIdentity(record) === recordIdentity(records[next])) {
+      kept.push(lines[i]);
+      next++;
+    } else {
+      leftTheBranch = true;
+      abandoned.push(lines[i]);
+    }
+  }
+  const missing = records.slice(next).map((record) => JSON.stringify(record));
+  if (abandoned.length === 0 && missing.length === 0) return null;
+  return { text: [...kept, ...missing].join("\n") + "\n", abandoned };
 }
 
 /** Serialize a reconstructed state back to JSONL text (for optional read-only mirror / HTML dashboard). */
