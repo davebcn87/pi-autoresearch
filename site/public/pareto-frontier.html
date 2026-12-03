@@ -668,7 +668,7 @@
     <p>Five smaller changes ship with it:</p>
     <ul class="checklist reveal">
       <li><b>Failed attempts are saved</b><span>Every discard, crash and failed check ends on the last kept code, so the next run measures only its own change. The attempt is saved under a git ref first, the result prints the <code>git cherry-pick</code> that brings it back, and the full output goes to a log file.</span></li>
-      <li><b>The log lives in Pi</b><span>Every run is recorded in Pi's session tree, so <code>/tree</code> and <code>/fork</code> rewind and branch your experiment history along with the conversation.</span></li>
+      <li><b>The log lives in Pi</b><span>Every run is recorded in Pi's session tree, so <code>/tree</code> and <code>/fork</code> rewind and branch your experiment history along with the conversation. In v2.2.0 your settings and <code>.auto/log.jsonl</code>, the file the dashboard reads, stay as they were after such a move. The next release, v2.3, makes them follow too.</span></li>
       <li><b>Git history is only code</b><span><code>.auto/</code> is excluded from git for you. A kept run is one clean commit, and nothing else lands on your branch.</span></li>
       <li><b>Tips when they apply</b><span>Coaching is situational and throttled: a benchmark past five minutes, crashes that repeat, a kept run that cost a secondary metric 5% or more.</span></li>
       <li><b>A smaller, cheaper loop</b><span>The widget shrinks to a few lines with a one-line strip of recent runs. The autoresearch part of the system prompt no longer changes mid-session, so it stays in the prompt cache.</span></li>
