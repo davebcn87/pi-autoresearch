@@ -277,7 +277,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // What experiment returns under the default best-on-balance rule
+  // What experiment_run returns under the default best-on-balance rule
   // ---------------------------------------------------------------------------
 
   const RUN_LOG = '📄 Full run log: /tmp/pi-autoresearch-3fa9c2e1-last-run.log';
@@ -285,7 +285,7 @@
 
   const PICKS = {
     trade: {
-      title: 'experiment — keep',
+      title: 'experiment_run — keep',
       aside: 'code committed',
       contextUsed: '38.4%',
       wide: [
@@ -307,7 +307,7 @@
       ],
     },
     cliff: {
-      title: 'experiment — discard',
+      title: 'experiment_run — discard',
       aside: 'reverted · attempt saved under a git ref',
       contextUsed: '39.8%',
       wide: [
@@ -330,7 +330,7 @@
       ],
     },
     floor: {
-      title: 'experiment — discard',
+      title: 'experiment_run — discard',
       aside: 'regression floor: max -10% per goal',
       contextUsed: '40.2%',
       wide: [
