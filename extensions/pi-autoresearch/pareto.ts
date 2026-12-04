@@ -172,6 +172,45 @@ export function findGeoMeanBest(
   return { baseline, best, score: bestScore };
 }
 
+function formatPercentValue(pct: number): string {
+  const rounded = Number(pct.toFixed(2));
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(2)}%`;
+}
+
+/**
+ * Propagate per-objective `minDeltaPercent` noise margins through the weighted
+ * geometric mean in log-space quadrature:
+ *   sigma_ln = sqrt(sum(((w_i / W) * ln(1 + minDelta_i / 100))^2))
+ *   minDeltaPct = (exp(sigma_ln) - 1) * 100
+ *
+ * Properties:
+ * - Exact identity for a single objective (`minDeltaPercent` unchanged).
+ * - Blocks any single-objective noise spike <= its own `minDeltaPercent`.
+ * - Respects objective weights and prevents one noisy metric from slapping its
+ *   full margin onto the entire multi-objective geometric mean.
+ */
+export function computeGeoMeanMinDeltaPercent(objectives: readonly ObjectiveDef[]): number {
+  let weightSum = 0;
+  for (const obj of objectives) {
+    const w = typeof obj.weight === "number" && Number.isFinite(obj.weight) && obj.weight > 0 ? obj.weight : 1;
+    weightSum += w;
+  }
+  if (weightSum <= 0) return 0;
+
+  let variance = 0;
+  for (const obj of objectives) {
+    const deltaPct = typeof obj.minDeltaPercent === "number" && Number.isFinite(obj.minDeltaPercent) && obj.minDeltaPercent > 0
+      ? obj.minDeltaPercent
+      : 0;
+    if (deltaPct <= 0) continue;
+    const w = typeof obj.weight === "number" && Number.isFinite(obj.weight) && obj.weight > 0 ? obj.weight : 1;
+    const term = (w / weightSum) * Math.log(1 + deltaPct / 100);
+    variance += term * term;
+  }
+  if (variance <= 0) return 0;
+  return (Math.exp(Math.sqrt(variance)) - 1) * 100;
+}
+
 export type GeoMeanVerdict =
   | { status: "keep"; score: GeoMeanScore }
   | { status: "discard"; score: GeoMeanScore | null; reason: string };
@@ -203,7 +242,7 @@ export function classifyGeoMeanCandidate(
     return { status: "discard", score, reason: `exceeded max regression floor: ${desc}` };
   }
   const improvementPct = ((score.ratio / bestSoFar.score.ratio) - 1) * 100;
-  const minDelta = objectives.reduce((m, o) => Math.max(m, o.minDeltaPercent ?? 0), 0);
+  const minDelta = computeGeoMeanMinDeltaPercent(objectives);
   if (score.ratio > bestSoFar.score.ratio && (minDelta <= 0 || improvementPct >= minDelta)) {
     return { status: "keep", score };
   }
@@ -215,8 +254,10 @@ export function classifyGeoMeanCandidate(
     score,
     reason:
       improvementPct > 0
-        ? `geo-mean gain +${improvementPct.toFixed(2)}% below min_delta_percent (${minDelta}%)`
-        : `geo-mean ${score.deltaPct >= 0 ? "+" : ""}${score.deltaPct.toFixed(1)}% did not beat best (${bestSoFar.score.deltaPct >= 0 ? "+" : ""}${bestSoFar.score.deltaPct.toFixed(1)}%)`,
+        ? `geo-mean gain +${improvementPct.toFixed(2)}% below effective min_delta_percent (${formatPercentValue(minDelta)})`
+        : Math.abs(improvementPct) < 1e-6
+          ? `geo-mean tied best (${bestSoFar.score.deltaPct >= 0 ? "+" : ""}${bestSoFar.score.deltaPct.toFixed(1)}%; pass keep_on_tie: true to keep)`
+          : `geo-mean ${score.deltaPct >= 0 ? "+" : ""}${score.deltaPct.toFixed(1)}% did not beat best (${bestSoFar.score.deltaPct >= 0 ? "+" : ""}${bestSoFar.score.deltaPct.toFixed(1)}%)`,
   };
 }
 
@@ -268,7 +309,7 @@ function clearsNoiseMargin(
 
 export type CandidateVerdict =
   | { status: "keep"; dominatedRuns: number[] }
-  | { status: "discard"; dominatedBy: number[]; isTie: boolean };
+  | { status: "discard"; dominatedBy: number[]; isTie: boolean; reason: string };
 
 export function classifyCandidate(
   candidate: Record<string, number>,
@@ -277,7 +318,7 @@ export function classifyCandidate(
   keepOnTie: boolean = false,
 ): CandidateVerdict {
   if (!hasValidObjectives(candidate, objectives)) {
-    return { status: "discard", dominatedBy: [], isTie: false };
+    return { status: "discard", dominatedBy: [], isTie: false, reason: "invalid or zero objective value" };
   }
 
   const dominatedBy: number[] = [];
@@ -287,13 +328,25 @@ export function classifyCandidate(
     }
   }
   if (dominatedBy.length > 0) {
-    return { status: "discard", dominatedBy, isTie: false };
+    const runs = dominatedBy.map((n) => `#${n}`).join(", ");
+    return {
+      status: "discard",
+      dominatedBy,
+      isTie: false,
+      reason: `dominated by frontier run${dominatedBy.length > 1 ? "s" : ""} ${runs}`,
+    };
   }
 
   if (!keepOnTie) {
     const tied = currentFrontier.filter((e) => isExactTie(e.values, candidate, objectives));
     if (tied.length > 0) {
-      return { status: "discard", dominatedBy: tied.map((t) => t.run), isTie: true };
+      const runs = tied.map((t) => `#${t.run}`).join(", ");
+      return {
+        status: "discard",
+        dominatedBy: tied.map((t) => t.run),
+        isTie: true,
+        reason: `exact tie with frontier run${tied.length > 1 ? "s" : ""} ${runs} (pass keep_on_tie: true to keep)`,
+      };
     }
     const hasNoiseMargin = objectives.some((o) => (o.minDeltaPercent ?? 0) > 0);
     if (hasNoiseMargin && currentFrontier.length > 0) {
@@ -301,7 +354,13 @@ export function classifyCandidate(
         (e) => !clearsNoiseMargin(candidate, e.values, objectives),
       );
       if (withinNoiseOf.length > 0) {
-        return { status: "discard", dominatedBy: withinNoiseOf.map((w) => w.run), isTie: true };
+        const runs = withinNoiseOf.map((w) => `#${w.run}`).join(", ");
+        return {
+          status: "discard",
+          dominatedBy: withinNoiseOf.map((w) => w.run),
+          isTie: true,
+          reason: `within min_delta_percent noise margin of frontier run${withinNoiseOf.length > 1 ? "s" : ""} ${runs}`,
+        };
       }
     }
   }

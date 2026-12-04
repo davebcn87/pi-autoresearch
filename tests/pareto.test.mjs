@@ -9,6 +9,7 @@ import autoresearchExtension from "../extensions/pi-autoresearch/index.ts";
 import {
   classifyCandidate,
   classifyGeoMeanCandidate,
+  computeGeoMeanMinDeltaPercent,
   computeGeoMeanScore,
   computeParetoFrontier,
   dominates,
@@ -292,6 +293,165 @@ test("experiment_set supports ignore_runs, unignore_runs, and self-pause/self-re
     assert.match(res.content[0].text, /unignored #1/);
     assert.match(res.content[0].text, /mode=on/);
     assert.equal(statuses.at(-1)?.value, undefined);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("computeGeoMeanMinDeltaPercent propagates per-objective noise margins in quadrature instead of taking Math.max", () => {
+  // Single objective -> exact identity
+  assert.ok(
+    Math.abs(computeGeoMeanMinDeltaPercent([{ name: "a", direction: "higher", minDeltaPercent: 4 }]) - 4) < 1e-9,
+  );
+
+  // Real regression case: [4%, 3%, 6%] equal weights used to require 6% geomean (Math.max),
+  // discarding verified +6.8% / +5.6% / +3.1% (+5.14% geomean) wins!
+  const objs = [
+    { name: "single_decode_tps", direction: "higher", weight: 1, minDeltaPercent: 4 },
+    { name: "six_decode_tps", direction: "higher", weight: 1, minDeltaPercent: 3 },
+    { name: "cold_prefill_tps", direction: "higher", weight: 1, minDeltaPercent: 6 },
+  ];
+  const eff = computeGeoMeanMinDeltaPercent(objs);
+  assert.ok(eff > 2.5 && eff < 2.65, `expected ~2.57%, got ${eff}`);
+
+  const base = {
+    run: 1,
+    commit: "aaa",
+    description: "base",
+    values: { single_decode_tps: 315.73, six_decode_tps: 639.79, cold_prefill_tps: 22206.67 },
+  };
+
+  // Pure noise spike on the noisiest metric alone (+6% cold_prefill_tps, others flat) is still rejected
+  const noisyCold = classifyGeoMeanCandidate(
+    { single_decode_tps: 315.73, six_decode_tps: 639.79, cold_prefill_tps: 22206.67 * 1.06 },
+    [base],
+    objs,
+  );
+  assert.equal(noisyCold.status, "discard");
+  assert.match(noisyCold.reason, /below effective min_delta_percent \(2\.57%\)/);
+
+  // Verified decode win (+6.8% single, +5.6% six, +3.1% cold -> +5.14% geomean) is kept!
+  const realWin = classifyGeoMeanCandidate(
+    { single_decode_tps: 337.35, six_decode_tps: 675.31, cold_prefill_tps: 22886.93 },
+    [base],
+    objs,
+  );
+  assert.equal(realWin.status, "keep");
+
+  // Low-weight noisy objective does not hijack the threshold
+  const weighted = [
+    { name: "main", direction: "higher", weight: 4, minDeltaPercent: 1 },
+    { name: "noisy", direction: "higher", weight: 1, minDeltaPercent: 10 },
+  ];
+  const weightedEff = computeGeoMeanMinDeltaPercent(weighted);
+  assert.ok(weightedEff > 2.0 && weightedEff < 2.2, `expected ~2.09%, got ${weightedEff}`);
+});
+
+test("experiment surfaces discard reasons to both the LLM and renderResult across geomean, pareto, and single-metric modes", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-discard-reason-"));
+  const theme = { fg: (_c, s) => s, bold: (s) => s };
+  try {
+    const branchEntries = [];
+    const tools = new Map();
+    const pi = {
+      registerTool(def) { tools.set(def.name, def); },
+      registerCommand() {},
+      registerShortcut() {},
+      on() {},
+      appendEntry(customType, data) { branchEntries.push({ type: "custom", customType, data }); },
+      sendUserMessage() {},
+      getActiveTools() { return [...tools.keys()]; },
+      setActiveTools() {},
+      exec: async () => ({ code: 0, stdout: "abc1234\n", stderr: "" }),
+    };
+    autoresearchExtension(pi);
+    const ctx = {
+      cwd,
+      hasUI: true,
+      mode: "tui",
+      sessionManager: {
+        getSessionId: () => "discard-reason-test",
+        getSessionFile: () => null,
+        getBranch: () => branchEntries,
+        getEntries: () => branchEntries,
+      },
+      ui: {
+        notify() {},
+        setStatus() {},
+        setWidget() {},
+      },
+    };
+    const expTool = tools.get("experiment");
+
+    // 1. Geomean mode: experiment_set prints effective min_delta_percent; discard explains why to LLM + user
+    const initGeo = await tools.get("experiment_set").execute("init-geo", {
+      name: "Geo Reason",
+      strategy: "geomean",
+      objectives: [
+        { name: "tps", unit: "tok/s", direction: "higher", min_delta_percent: 4 },
+        { name: "prefill", unit: "tok/s", direction: "higher", min_delta_percent: 6 },
+      ],
+    }, undefined, undefined, ctx);
+    assert.match(initGeo.content[0].text, /effective geo-mean min_delta_percent: 3\.57%/);
+
+    await expTool.execute("g1", {
+      command: "printf 'METRIC tps=100\\nMETRIC prefill=1000\\n'",
+      description: "geo base",
+    }, undefined, undefined, ctx);
+    const g2 = await expTool.execute("g2", {
+      command: "printf 'METRIC tps=102\\nMETRIC prefill=1010\\n'",
+      description: "tiny geo gain",
+    }, undefined, undefined, ctx);
+    assert.equal(g2.details.experiment.status, "discard");
+    assert.match(g2.content[0].text, /Discard reason: geo-mean gain \+1\.50% below effective min_delta_percent \(3\.57%\)/);
+    assert.match(g2.details.discardReason, /below effective min_delta_percent/);
+    assert.equal(g2.details.experiment.asi.discard_reason, g2.details.discardReason);
+    const geoUi = expTool.renderResult(g2, { expanded: false, isPartial: false }, theme, {}).render(120).join("\n");
+    assert.match(geoUi, /Reason: geo-mean gain \+1\.50% below effective min_delta_percent \(3\.57%\)/);
+
+    // 2. Pareto mode: noise-margin discard explains why to LLM + user
+    await tools.get("experiment_set").execute("init-pareto", {
+      name: "Pareto Reason",
+      strategy: "pareto",
+      reset_baseline: true,
+      objectives: [
+        { name: "tps", unit: "tok/s", direction: "higher", min_delta_percent: 3 },
+        { name: "ttft", unit: "ms", direction: "lower", min_delta_percent: 3 },
+      ],
+    }, undefined, undefined, ctx);
+    await expTool.execute("p1", {
+      command: "printf 'METRIC tps=100\\nMETRIC ttft=50\\n'",
+      description: "pareto base",
+    }, undefined, undefined, ctx);
+    const p2 = await expTool.execute("p2", {
+      command: "printf 'METRIC tps=101\\nMETRIC ttft=51\\n'",
+      description: "noisy tradeoff",
+    }, undefined, undefined, ctx);
+    assert.equal(p2.details.experiment.status, "discard");
+    assert.match(p2.content[0].text, /Discard reason: within min_delta_percent noise margin of frontier run #/);
+    const paretoUi = expTool.renderResult(p2, { expanded: false, isPartial: false }, theme, {}).render(120).join("\n");
+    assert.match(paretoUi, /Reason: within min_delta_percent noise margin of frontier run #/);
+
+    // 3. Single-metric mode: did-not-beat-best and tie discards explain why to LLM + user
+    await tools.get("experiment_set").execute("init-single", {
+      name: "Single Reason",
+      metric_name: "tps",
+      metric_unit: "tok/s",
+      direction: "higher",
+      reset_baseline: true,
+    }, undefined, undefined, ctx);
+    await expTool.execute("s1", {
+      command: "printf 'METRIC tps=100\\n'",
+      description: "single base",
+    }, undefined, undefined, ctx);
+    const s2 = await expTool.execute("s2", {
+      command: "printf 'METRIC tps=100\\n'",
+      description: "single tie",
+    }, undefined, undefined, ctx);
+    assert.equal(s2.details.experiment.status, "discard");
+    assert.match(s2.content[0].text, /Discard reason: tied best tps \(100tok\/s; pass keep_on_tie: true to keep\)/);
+    const singleUi = expTool.renderResult(s2, { expanded: false, isPartial: false }, theme, {}).render(120).join("\n");
+    assert.match(singleUi, /Reason: tied best tps/);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
