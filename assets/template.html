@@ -484,8 +484,11 @@
       const runs = [];
       for (const entry of objects) {
         if (entry.type === 'config') {
-          if (hasRuns) segment++;
+          if (hasRuns && entry.resetBaseline !== false) segment++;
           config = entry;
+        } else if (entry.type === 'ignore' || entry.type === 'unignore') {
+          const target = runs.find(run => run.run === entry.run);
+          if (target) target.ignored = entry.type === 'ignore';
         } else if (entry.run != null) {
           hasRuns = true;
           runs.push({ ...entry, segment, metricName: config.metricName || 'metric', metricUnit: config.metricUnit || '', direction: config.bestDirection || 'lower' });
@@ -557,6 +560,7 @@
         timing: run.timing || null,
         metrics: run.metrics && typeof run.metrics === 'object' ? run.metrics : {},
         segment: Number.isInteger(run.segment) ? run.segment : 0,
+        ignored: run.ignored === true,
         metricName: run.metricName,
         metricUnit: run.metricUnit,
         direction: run.direction,
@@ -598,7 +602,7 @@
     }
 
     function metricValue(run, name) {
-      if (run.metricName === name) return run.metric;
+      if (run.metricName === name) return run.metric > 0 ? run.metric : undefined;
       return run.metrics[name];
     }
 
@@ -805,9 +809,8 @@
 
     function objectiveCell(run, def) {
       const value = metricValue(run, def.name);
-      if (!(value > 0) && run.status === 'crash') return td('crash', 'mono');
-      if (value == null) return td('—', 'mono muted');
-      const delta = computeDeltaPercent(value, def.baseline);
+      if (!Number.isFinite(value)) return td(run.status === 'crash' ? 'crash' : '—', 'mono muted');
+      const delta = percentChange(value, def.baseline);
       const deltaHtml = '<div class="cell-delta delta ' + classifyDelta(delta, def.direction) + '">' + formatDelta(delta) + '</div>';
       return td(escapeHtml(formatValue(value, def.unit)) + deltaHtml, 'mono');
     }
@@ -854,12 +857,27 @@
       return row;
     }
 
+    // The primary metric logs 0 for a failed measurement; other metrics are simply absent, so their 0 is a real value.
     function primarySeries() {
-      return { unit: session.metricUnit, direction: session.direction, baseline: session.baseline, valueOf: run => run.metric };
+      return {
+        unit: session.metricUnit,
+        direction: session.direction,
+        baseline: session.baseline,
+        valueOf: run => run.metric,
+        hasValue: value => value > 0,
+        change: computeDeltaPercent,
+      };
     }
 
     function metricSeries(def) {
-      return { unit: def.unit, direction: def.direction, baseline: def.baseline, valueOf: run => metricValue(run, def.name) };
+      return {
+        unit: def.unit,
+        direction: def.direction,
+        baseline: def.baseline,
+        valueOf: run => metricValue(run, def.name),
+        hasValue: Number.isFinite,
+        change: percentChange,
+      };
     }
 
     function selectedSeries() {
@@ -872,7 +890,7 @@
     }
 
     function computeMetricRange(runs, series) {
-      const metrics = runs.map(series.valueOf).filter(value => value > 0);
+      const metrics = runs.map(series.valueOf).filter(series.hasValue);
       if (metrics.length === 0) return null;
 
       const rawMin = Math.min(...metrics);
@@ -915,12 +933,11 @@
     }
 
     function isCrashRun(run, series = primarySeries()) {
-      const value = series.valueOf(run);
-      return (value == null || value === 0) && run.status === 'crash';
+      return !series.hasValue(series.valueOf(run)) && run.status === 'crash';
     }
 
     function isDrawableRun(run, series) {
-      return series.valueOf(run) > 0 || isCrashRun(run, series);
+      return series.hasValue(series.valueOf(run)) || isCrashRun(run, series);
     }
 
     function computeChartPoints(geo, series) {
@@ -1007,11 +1024,11 @@
     function objectiveTrends(defs) {
       const kept = session.runs
         .map((run, index) => ({ run, index }))
-        .filter(({ run }) => run.segment === session.config.segment && run.status === 'keep');
+        .filter(({ run }) => run.segment === session.config.segment && run.status === 'keep' && !run.ignored);
       return defs.map(def => ({
         def,
         points: kept
-          .map(({ run, index }) => ({ runIndex: index, pct: computeDeltaPercent(metricValue(run, def.name), def.baseline) }))
+          .map(({ run, index }) => ({ runIndex: index, pct: percentChange(metricValue(run, def.name), def.baseline) }))
           .filter(point => point.pct != null),
       }));
     }
@@ -1280,7 +1297,7 @@
       const knee = runIndex === session.bestRunIndex ? ' · knee' : '';
       const lines = session.objectives.objectives.map(def => {
         const value = metricValue(run, def.name);
-        const delta = computeDeltaPercent(value, def.baseline);
+        const delta = percentChange(value, def.baseline);
         return '<div class="tt-line"><span class="swatch" style="background:' + def.color + '"></span>'
           + escapeHtml(def.name + ' ' + formatValue(value, def.unit))
           + ' <span class="delta ' + classifyDelta(delta, def.direction) + '">' + formatDelta(delta) + '</span></div>';
@@ -1301,16 +1318,17 @@
 
     function tooltipBaselineDelta(run) {
       const series = chartState.series;
-      const delta = computeDeltaPercent(series.valueOf(run), series.baseline);
+      const delta = series.change(series.valueOf(run), series.baseline);
       if (delta == null) return '';
       return tooltipDeltaLine(delta, 'vs baseline');
     }
 
     function tooltipBestDelta(run, runIndex) {
-      const value = chartState.series.valueOf(run);
+      const series = chartState.series;
+      const value = series.valueOf(run);
       const bestBefore = findBestBeforeRun(runIndex);
-      if (bestBefore == null || !(value > 0) || value === bestBefore) return '';
-      return tooltipDeltaLine(computeDeltaPercent(value, bestBefore), 'vs best so far');
+      if (bestBefore == null || !series.hasValue(value) || value === bestBefore) return '';
+      return tooltipDeltaLine(series.change(value, bestBefore), 'vs best so far');
     }
 
     function tooltipDeltaLine(delta, label) {
@@ -1333,7 +1351,7 @@
       let best = null;
       for (let i = 0; i < runIndex; i += 1) {
         const metric = series.valueOf(session.runs[i]);
-        if (!metric || metric <= 0) continue;
+        if (!series.hasValue(metric)) continue;
         if (best == null || isBetterIn(metric, best, series.direction)) best = metric;
       }
       return best;
@@ -1362,6 +1380,11 @@
     function computeDeltaPercent(value, baseline) {
       if (!baseline || value == null || value <= 0) return null;
       return ((value - baseline) / baseline) * 100;
+    }
+
+    function percentChange(value, baseline) {
+      if (!Number.isFinite(value) || !Number.isFinite(baseline) || baseline === 0) return null;
+      return ((value - baseline) / Math.abs(baseline)) * 100;
     }
 
     function classifyDelta(delta, direction) {

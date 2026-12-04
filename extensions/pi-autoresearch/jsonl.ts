@@ -136,9 +136,14 @@ function objectivesFrom(value: unknown): ObjectiveDef[] {
       name: item.name.trim(),
       unit: typeof item.unit === "string" ? item.unit : "",
       direction: item.direction === "higher" ? "higher" : "lower",
+      ...weightFrom(item.weight),
     });
   }
   return out;
+}
+
+function weightFrom(value: unknown): Pick<ObjectiveDef, "weight"> {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? { weight: value } : {};
 }
 
 function reconstructedState(): ReconstructedJsonlState {

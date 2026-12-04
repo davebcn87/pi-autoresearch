@@ -54,6 +54,19 @@ test("dashboard view shows every metric at the knee run, so all numbers were mea
   assert.equal(spawns.deltaPct, null, "a zero baseline has no percentage change");
 });
 
+test("dashboard view keeps the weights logged with the objectives, so its knee matches the live session", () => {
+  const weighted = [{ name: "a", unit: "", direction: "lower", weight: 4 }, { name: "b", unit: "", direction: "lower", weight: 1 }];
+  const log = logOf([
+    { type: "config", metricName: "a", bestDirection: "lower", objectives: weighted },
+    { run: 1, commit: "x", metric: 100, metrics: { b: 100 }, status: "keep" },
+    { run: 2, commit: "y", metric: 50, metrics: { b: 150 }, status: "keep" },
+    { run: 3, commit: "z", metric: 90, metrics: { b: 60 }, status: "keep" },
+  ]);
+  const { objectives: view } = dashboardView(sessionDir(null), log);
+  assert.deepEqual(view.objectives.map((o) => o.weight), [4, 1]);
+  assert.equal(view.kneeRun, 2);
+});
+
 test("dashboard view applies .auto/config.json weights and strategy like the TUI does", () => {
   const dir = sessionDir({ selectionStrategy: "pareto", objectiveWeights: { snapshot_ms: 1, press_ms: 1, settle_ms: 2, cold_ms: 0 } });
   const { objectives: view } = dashboardView(dir, multiObjectiveLog);
@@ -91,7 +104,7 @@ function dashboard() {
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); },
   };
   const context = vm.createContext({ document });
-  vm.runInContext(script + ";globalThis.api = { parseAutoresearchText, applyParsedData, applyObjectivesView, isMultiObjective, objectiveTrends, shareShownObjectives, shareObjectiveDeltaText, session };", context);
+  vm.runInContext(script + ";globalThis.api = { parseAutoresearchText, applyParsedData, applyObjectivesView, isMultiObjective, objectiveTrends, shareShownObjectives, shareObjectiveDeltaText, metricSeries, percentChange, session };", context);
   return context.api;
 }
 
@@ -140,4 +153,40 @@ test("browser stays in single-metric mode when the view has no objectives", () =
   const api = loadedDashboard(log, { objectives: null });
   assert.equal(api.isMultiObjective(), false);
   assert.equal(api.session.bestRunIndex, 1);
+});
+
+test("browser keeps the objective history across a settings change that does not start a new baseline", () => {
+  const log = multiObjectiveLog + logOf([
+    { type: "config", name: "Latency", metricName: "snapshot_ms", metricUnit: "ms", bestDirection: "lower", objectives, selectionStrategy: "pareto", resetBaseline: false },
+  ]);
+  const view = dashboardView(sessionDir(null), log);
+  const api = loadedDashboard(log, view);
+  assert.equal(api.session.config.segment, 0);
+  const [snapshot] = api.objectiveTrends(api.session.objectives.objectives);
+  assert.equal(snapshot.points.length, 3);
+});
+
+test("browser treats ignore entries as annotations: no extra row, knee row aligned, ignored run left out of the lines", () => {
+  const log = logOf([
+    { type: "config", metricName: "snapshot_ms", metricUnit: "ms", bestDirection: "lower", objectives },
+    { run: 1, commit: "a", metric: 100, metrics: { press_ms: 400, settle_ms: 2000 }, status: "keep" },
+    { run: 2, commit: "b", metric: 10, metrics: { press_ms: 40, settle_ms: 200 }, status: "keep" },
+    { type: "ignore", run: 2, reason: "broken harness" },
+    { run: 3, commit: "c", metric: 80, metrics: { press_ms: 300, settle_ms: 1500 }, status: "keep" },
+  ]);
+  const view = dashboardView(sessionDir(null), log);
+  assert.equal(view.objectives.kneeRun, 3);
+  const api = loadedDashboard(log, view);
+  assert.equal(api.session.runs.length, 3);
+  assert.equal(api.session.runs[api.session.bestRunIndex].run, 3);
+  const [snapshot] = api.objectiveTrends(api.session.objectives.objectives);
+  assert.deepEqual(plain(snapshot.points.map((p) => p.runIndex)), [0, 2]);
+});
+
+test("browser treats a zero in a non-primary metric as a measurement, not a failure", () => {
+  const api = loadedDashboard(multiObjectiveLog, dashboardView(sessionDir(null), multiObjectiveLog));
+  const spawns = api.metricSeries({ name: "spawns", unit: "", direction: "lower", baseline: 0 });
+  assert.equal(spawns.hasValue(spawns.valueOf(api.session.runs[0])), true);
+  assert.equal(api.percentChange(0, 10), -100);
+  assert.equal(api.percentChange(5, 0), null);
 });
