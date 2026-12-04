@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **The dashboard and its share image show every objective.** For a session with two or more objectives, `/autoresearch export` lists each objective's baseline → knee value and change. The chart defaults to all objectives as % change from baseline, with a tab for each objective and the other tracked metrics. The table gets a column per objective, and the other metrics appear beside it. "Export as image" shows the three heaviest objectives, their trend lines and the knee's overall gain. All values come from the knee run, so every number shown was measured together, and they follow `.auto/config.json` weights and strategy the way the TUI does. Single-metric sessions look exactly as before.
+
 ## [2.3.0] - 2026-12-03
 
 ### Breaking Changes

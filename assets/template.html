@@ -192,6 +192,59 @@
     }
     .share-btn:hover { background: #30363d; }
 
+    .objectives-card { grid-column: span 2; }
+    .cards.multi .single-only { display: none; }
+    .objective-rows {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: max-content max-content max-content;
+      gap: 4px 18px;
+      align-items: baseline;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .objective-name { font-size: 13px; color: var(--text); white-space: nowrap; }
+    .objective-change { font-size: 15px; color: #fff; white-space: nowrap; }
+    .objective-delta { font-size: 15px; font-weight: 700; text-align: right; }
+    .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
+    .weight-tag { color: var(--muted); font-size: 11px; margin-left: 4px; }
+    .delta.muted { color: var(--muted); }
+
+    .chart-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 2px 2px 10px; }
+    .chart-tabs[hidden] { display: none; }
+    .chart-tab {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      cursor: pointer;
+    }
+    .chart-tab:hover { color: var(--text); }
+    .chart-tab.active { color: #fff; background-color: #21262d; border-color: #484f58; }
+    select.chart-tab { appearance: none; padding-right: 22px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%; background-size: 4px 4px; background-repeat: no-repeat; }
+    .tt-line { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #fff; white-space: nowrap; }
+
+    .monitors-panel {
+      margin-top: 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .monitor-grid {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 10px 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .monitor-name { color: var(--muted); }
+    .monitor-change { color: var(--text); margin-top: 2px; }
+    .cell-delta { font-size: 11px; margin-top: 2px; }
+
     @media (max-width: 900px) {
       .cards { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
     }
@@ -209,13 +262,17 @@
     </div>
 
     <div class="cards">
-      <div class="card">
+      <div class="card single-only">
         <div class="card-label">Baseline → Best</div>
         <div class="card-value" id="baseline-best">—</div>
       </div>
-      <div class="card">
+      <div class="card single-only">
         <div class="card-label">Improvement</div>
         <div class="card-value good" id="improvement">—</div>
+      </div>
+      <div class="card objectives-card" id="objectives-card" hidden>
+        <div class="card-label" id="objectives-label">Objectives</div>
+        <div class="objective-rows" id="objective-rows"></div>
       </div>
       <div class="card">
         <div class="card-label">Runs</div>
@@ -228,6 +285,7 @@
     </div>
 
     <div class="chart-panel">
+      <div class="chart-tabs" id="chart-tabs" hidden></div>
       <div class="chart-wrap" id="chart-wrap">
         <canvas id="chart"></canvas>
         <div class="chart-tooltip" id="chart-tooltip"></div>
@@ -235,10 +293,15 @@
       </div>
     </div>
 
+    <div class="monitors-panel" id="monitors-panel" hidden>
+      <div class="card-label" id="monitors-label">Other metrics</div>
+      <div class="monitor-grid" id="monitor-grid"></div>
+    </div>
+
     <div class="table-panel">
       <table>
         <thead>
-          <tr>
+          <tr id="table-head">
             <th>Run</th>
             <th>Status</th>
             <th id="metric-header">Metric</th>
@@ -298,6 +361,9 @@
       return point.status === 'keep' ? COLORS.goodGlow : COLORS.badGlow;
     }
 
+    const OBJECTIVE_COLORS = ['#58a6ff', '#d2a8ff', '#ffa657', '#56d4dd', '#ff7b72', '#e3b341'];
+    const ALL_OBJECTIVES_TAB = 'all';
+
     const session = {
       config: null,
       runs: [],
@@ -306,15 +372,19 @@
       baseline: null,
       best: null,
       bestRunIndex: -1,
+      objectives: null,
     };
 
     const chartState = {
       points: [],
       geometry: null,
       activeRunIndex: -1,
+      tab: ALL_OBJECTIVES_TAB,
     };
 
+    const SINGLE_TABLE_HEAD = document.getElementById('table-head').innerHTML;
     let lastDataText = '';
+    let lastViewText = '';
     let liveEventSource = null;
 
     initializePage();
@@ -330,13 +400,20 @@
       window.addEventListener('resize', renderChart);
     }
 
-    function loadFromText(text) {
+    function loadFromText(text, viewText) {
       const parsed = parseAutoresearchText(text);
       if (!parsed.ok) return setMetaMessage('Invalid embedded data: ' + parsed.error, true);
 
       lastDataText = text;
+      lastViewText = viewText;
       applyParsedData(parsed.config, parsed.runs);
+      applyObjectivesView(parseView(viewText));
       renderDashboard();
+    }
+
+    function parseView(viewText) {
+      try { return JSON.parse(viewText); }
+      catch { return null; }
     }
 
     function isServedOverHttp() {
@@ -363,16 +440,19 @@
     }
 
     function refreshFromServer() {
-      fetch('autoresearch.jsonl', { cache: 'no-store' })
-        .then(resp => resp.ok ? resp.text() : null)
-        .then(text => {
+      Promise.all([fetchText('autoresearch.jsonl'), fetchText('view.json')])
+        .then(([text, viewText]) => {
           if (!text) {
             setMetaMessage('No session log found.', true);
             return;
           }
-          if (text !== lastDataText) loadFromText(text);
+          if (text !== lastDataText || viewText !== lastViewText) loadFromText(text, viewText);
         })
         .catch(() => setMetaMessage('Failed to load session log.', true));
+    }
+
+    function fetchText(path) {
+      return fetch(path, { cache: 'no-store' }).then(resp => resp.ok ? resp.text() : null);
     }
 
     function parseAutoresearchText(text) {
@@ -475,6 +555,7 @@
         confidence: run.confidence,
         asi: run.asi || {},
         timing: run.timing || null,
+        metrics: run.metrics && typeof run.metrics === 'object' ? run.metrics : {},
         segment: Number.isInteger(run.segment) ? run.segment : 0,
         metricName: run.metricName,
         metricUnit: run.metricUnit,
@@ -491,6 +572,34 @@
       session.baseline = baseline ? baseline.metric : null;
       session.firstBaseline = runs.find((run) => run.status === 'keep' && Number.isFinite(run.metric) && run.metricName === config.metricName && run.metricUnit === config.metricUnit && run.direction === config.bestDirection) || null;
       findBestRun(runs);
+    }
+
+    function applyObjectivesView(view) {
+      const objectives = view?.objectives;
+      session.objectives = objectives && objectives.objectives?.length >= 2 ? objectives : null;
+      if (!session.objectives) return;
+      session.objectives.objectives.forEach((objective, index) => {
+        objective.color = OBJECTIVE_COLORS[index % OBJECTIVE_COLORS.length];
+      });
+      session.bestRunIndex = session.objectives.kneeRun == null ? -1 : session.objectives.kneeRun - 1;
+      if (!findMetricDefinition(chartState.tab)) chartState.tab = ALL_OBJECTIVES_TAB;
+    }
+
+    function isMultiObjective() {
+      return session.objectives != null;
+    }
+
+    function findMetricDefinition(name) {
+      if (!session.objectives) return null;
+      if (name === ALL_OBJECTIVES_TAB) return { name };
+      return session.objectives.objectives.find(def => def.name === name)
+        || session.objectives.monitors.find(def => def.name === name)
+        || null;
+    }
+
+    function metricValue(run, name) {
+      if (run.metricName === name) return run.metric;
+      return run.metrics[name];
     }
 
     function findBestRun(runs) {
@@ -510,14 +619,116 @@
       hideChartTooltip();
       renderHeader();
       renderCards();
+      renderObjectives();
       renderTable();
       renderChart();
     }
 
     function renderHeader() {
       setText('title', session.config.name);
-      setText('metric-header', session.config.metricName);
-      setMetaMessage('metric: ' + session.config.metricName + ' · ' + session.direction + ' is better', false);
+      setMetaMessage(isMultiObjective() ? objectivesMeta() : singleMetricMeta(), false);
+    }
+
+    function singleMetricMeta() {
+      return 'metric: ' + session.config.metricName + ' · ' + session.direction + ' is better';
+    }
+
+    function objectivesMeta() {
+      const view = session.objectives;
+      const parts = [view.objectives.length + ' objectives', view.strategy === 'pareto' ? 'pareto frontier' : 'weighted geo-mean'];
+      if (view.strategy === 'pareto') parts.push('frontier ' + view.frontierRuns.length + ' runs');
+      if (view.kneeRun != null) parts.push('knee #' + view.kneeRun);
+      return parts.join(' · ');
+    }
+
+    function renderObjectives() {
+      const multi = isMultiObjective();
+      document.querySelector('.cards').classList.toggle('multi', multi);
+      document.getElementById('objectives-card').hidden = !multi;
+      document.getElementById('monitors-panel').hidden = !multi || session.objectives.monitors.length === 0;
+      document.getElementById('chart-tabs').hidden = !multi;
+      if (!multi) return;
+
+      setText('objectives-label', objectivesLabel());
+      document.getElementById('objective-rows').innerHTML = session.objectives.objectives.map(objectiveRowHtml).join('');
+      setText('monitors-label', 'Other metrics' + kneeSuffix());
+      document.getElementById('monitor-grid').innerHTML = session.objectives.monitors.map(monitorHtml).join('');
+      renderChartTabs();
+    }
+
+    function objectivesLabel() {
+      const view = session.objectives;
+      if (view.kneeRun == null) return 'Objectives';
+      return 'Objectives · knee #' + view.kneeRun + ' (' + formatSignedPercent(view.kneeDeltaPct) + ' overall)';
+    }
+
+    function kneeSuffix() {
+      return session.objectives.kneeRun == null ? '' : ' at knee #' + session.objectives.kneeRun;
+    }
+
+    function objectiveRowHtml(def) {
+      const weight = def.weight !== 1 ? '<span class="weight-tag">' + def.weight + '×</span>' : '';
+      return '<div class="objective-name"><span class="swatch" style="background:' + def.color + '"></span>' + escapeHtml(def.name) + weight + '</div>'
+        + '<div class="objective-change">' + escapeHtml(formatChange(def)) + '</div>'
+        + '<div class="objective-delta delta ' + changeClass(def) + '">' + formatDelta(def.deltaPct) + '</div>';
+    }
+
+    function monitorHtml(def) {
+      return '<div><div class="monitor-name">' + escapeHtml(def.name) + '</div>'
+        + '<div class="monitor-change">' + escapeHtml(formatChange(def))
+        + ' <span class="delta ' + changeClass(def) + '">' + formatDelta(def.deltaPct) + '</span></div></div>';
+    }
+
+    function formatChange(def) {
+      return formatValue(def.baseline, def.unit) + ' → ' + formatValue(def.value, def.unit);
+    }
+
+    function changeClass(def) {
+      if (def.better == null || def.deltaPct == null || Math.abs(def.deltaPct) < 0.05) return 'muted';
+      return def.better ? 'good' : 'bad';
+    }
+
+    function formatSignedPercent(pct) {
+      if (pct == null) return '—';
+      return (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
+    }
+
+    function renderChartTabs() {
+      const tabs = document.getElementById('chart-tabs');
+      const view = session.objectives;
+      tabs.innerHTML = [
+        chartTabHtml(ALL_OBJECTIVES_TAB, 'All objectives', null),
+        ...view.objectives.map(def => chartTabHtml(def.name, def.name, def.color)),
+        view.monitors.length ? monitorSelectHtml(view.monitors) : '',
+      ].join('');
+      tabs.querySelectorAll('button[data-tab]').forEach(button => {
+        button.addEventListener('click', () => selectChartTab(button.dataset.tab));
+      });
+      tabs.querySelector('select')?.addEventListener('change', event => selectChartTab(event.target.value));
+    }
+
+    function chartTabHtml(key, label, color) {
+      const swatch = color ? '<span class="swatch" style="background:' + color + '"></span>' : '';
+      const active = chartState.tab === key ? ' active' : '';
+      return '<button type="button" class="chart-tab' + active + '" data-tab="' + escapeHtml(key) + '">' + swatch + escapeHtml(label) + '</button>';
+    }
+
+    function monitorSelectHtml(monitors) {
+      const isMonitor = monitors.some(def => def.name === chartState.tab);
+      const options = monitors.map(def => {
+        const selected = def.name === chartState.tab ? ' selected' : '';
+        return '<option value="' + escapeHtml(def.name) + '"' + selected + '>' + escapeHtml(def.name) + '</option>';
+      });
+      return '<select class="chart-tab' + (isMonitor ? ' active' : '') + '" aria-label="Other metrics">'
+        + '<option value="" disabled' + (isMonitor ? '' : ' selected') + '>Other metrics</option>'
+        + options.join('') + '</select>';
+    }
+
+    function selectChartTab(tab) {
+      chartState.tab = tab;
+      hideChartTooltip();
+      renderChartTabs();
+      renderChart();
     }
 
     function renderCards() {
@@ -566,9 +777,39 @@
     }
 
     function renderTable() {
+      renderTableHead();
       const body = document.getElementById('table-body');
       body.innerHTML = '';
       session.runs.forEach((run, index) => body.appendChild(buildRow(run, index)));
+    }
+
+    function renderTableHead() {
+      const head = document.getElementById('table-head');
+      if (!isMultiObjective()) {
+        head.innerHTML = SINGLE_TABLE_HEAD;
+        setText('metric-header', session.config.metricName);
+        return;
+      }
+      const objectiveHeads = session.objectives.objectives.map(def => '<th>' + escapeHtml(def.name) + '</th>');
+      head.innerHTML = ['<th>Run</th>', '<th>Status</th>', ...objectiveHeads,
+        '<th>Confidence</th>', '<th>Commit</th>', '<th>Description</th>', '<th>Hypothesis</th>', '<th>Reason</th>', '<th>Next</th>'].join('');
+    }
+
+    function metricCells(run) {
+      if (!isMultiObjective()) {
+        const delta = deltaDisplay(run);
+        return [td(escapeHtml(metricDisplay(run)), 'mono'), td(delta.text, delta.className)];
+      }
+      return session.objectives.objectives.map(def => objectiveCell(run, def));
+    }
+
+    function objectiveCell(run, def) {
+      const value = metricValue(run, def.name);
+      if (!(value > 0) && run.status === 'crash') return td('crash', 'mono');
+      if (value == null) return td('—', 'mono muted');
+      const delta = computeDeltaPercent(value, def.baseline);
+      const deltaHtml = '<div class="cell-delta delta ' + classifyDelta(delta, def.direction) + '">' + formatDelta(delta) + '</div>';
+      return td(escapeHtml(formatValue(value, def.unit)) + deltaHtml, 'mono');
     }
 
     function td(content, className) {
@@ -598,13 +839,10 @@
       const row = document.createElement('tr');
       if (index === session.bestRunIndex) row.className = 'best-row';
 
-      const delta = deltaDisplay(run);
-
       row.innerHTML = [
         td(runLabel(run, index), 'mono'),
         td(statusBadge(run.status)),
-        td(escapeHtml(metricDisplay(run)), 'mono'),
-        td(delta.text, delta.className),
+        ...metricCells(run),
         td(formatConfidence(run.confidence), 'mono'),
         td(escapeHtml(run.commit || ''), 'mono muted'),
         td(escapeHtml(run.description || '')),
@@ -616,8 +854,25 @@
       return row;
     }
 
-    function computeMetricRange(runs) {
-      const metrics = runs.filter(run => run.metric > 0).map(run => run.metric);
+    function primarySeries() {
+      return { unit: session.metricUnit, direction: session.direction, baseline: session.baseline, valueOf: run => run.metric };
+    }
+
+    function metricSeries(def) {
+      return { unit: def.unit, direction: def.direction, baseline: def.baseline, valueOf: run => metricValue(run, def.name) };
+    }
+
+    function selectedSeries() {
+      const def = findMetricDefinition(chartState.tab);
+      return def && def.name !== ALL_OBJECTIVES_TAB ? metricSeries(def) : primarySeries();
+    }
+
+    function isAllObjectivesChart() {
+      return isMultiObjective() && chartState.tab === ALL_OBJECTIVES_TAB;
+    }
+
+    function computeMetricRange(runs, series) {
+      const metrics = runs.map(series.valueOf).filter(value => value > 0);
       if (metrics.length === 0) return null;
 
       const rawMin = Math.min(...metrics);
@@ -659,23 +914,24 @@
       };
     }
 
-    function isCrashRun(run) {
-      return run.metric === 0 && run.status === 'crash';
+    function isCrashRun(run, series = primarySeries()) {
+      const value = series.valueOf(run);
+      return (value == null || value === 0) && run.status === 'crash';
     }
 
-    function isDrawableRun(run) {
-      return run.metric > 0 || isCrashRun(run);
+    function isDrawableRun(run, series) {
+      return series.valueOf(run) > 0 || isCrashRun(run, series);
     }
 
-    function computeChartPoints(geo) {
+    function computeChartPoints(geo, series) {
       const count = session.runs.length;
       return session.runs
         .map((run, index) => {
-          if (!isDrawableRun(run)) return null;
-          const crash = isCrashRun(run);
+          if (!isDrawableRun(run, series)) return null;
+          const crash = isCrashRun(run, series);
           return {
             x: geo.runToX(index, count),
-            y: crash ? geo.crashY() : geo.metricToY(run.metric),
+            y: crash ? geo.crashY() : geo.metricToY(series.valueOf(run)),
             status: run.status,
             runIndex: index,
             isCrash: crash,
@@ -707,22 +963,107 @@
     function renderChart(highlightRunIndex = -1) {
       const canvas = document.getElementById('chart');
       const { ctx, width, height } = prepareCanvas(canvas);
+      if (isAllObjectivesChart()) return renderObjectivesChart(ctx, width, height, highlightRunIndex);
 
-      const metricRange = computeMetricRange(session.runs);
+      const series = selectedSeries();
+      chartState.series = series;
+      const metricRange = computeMetricRange(session.runs, series);
       chartState.points = [];
       if (!metricRange) return;
 
       const geo = buildChartGeometry(width, height, metricRange);
       chartState.geometry = geo;
-      chartState.points = computeChartPoints(geo);
+      chartState.points = computeChartPoints(geo, series);
 
-      drawGrid(ctx, geo);
+      drawGrid(ctx, geo, tick => formatValue(tick, series.unit));
       drawCurve(ctx, chartState.points);
       drawDots(ctx, chartState.points, highlightRunIndex);
       drawXLabels(ctx, geo);
     }
 
-    function drawGrid(ctx, geo) {
+    function renderObjectivesChart(ctx, width, height, highlightRunIndex) {
+      const trends = objectiveTrends(session.objectives.objectives);
+      chartState.points = [];
+      chartState.series = null;
+      const percents = trends.flatMap(trend => trend.points.map(point => point.pct));
+      if (percents.length === 0) return;
+
+      const geo = buildChartGeometry(width, height, percentRange(percents));
+      chartState.geometry = geo;
+      const count = session.runs.length;
+      const placed = trends.map(trend => ({
+        def: trend.def,
+        points: trend.points.map(point => ({ x: geo.runToX(point.runIndex, count), y: geo.metricToY(point.pct), runIndex: point.runIndex })),
+      }));
+      chartState.points = hoverPointsFor(placed);
+
+      drawGrid(ctx, geo, formatPercentTick);
+      drawZeroRule(ctx, geo);
+      placed.forEach(trend => drawCurve(ctx, trend.points, trend.def.color));
+      placed.forEach(trend => drawTrendDots(ctx, trend, highlightRunIndex));
+      drawXLabels(ctx, geo);
+    }
+
+    function objectiveTrends(defs) {
+      const kept = session.runs
+        .map((run, index) => ({ run, index }))
+        .filter(({ run }) => run.segment === session.config.segment && run.status === 'keep');
+      return defs.map(def => ({
+        def,
+        points: kept
+          .map(({ run, index }) => ({ runIndex: index, pct: computeDeltaPercent(metricValue(run, def.name), def.baseline) }))
+          .filter(point => point.pct != null),
+      }));
+    }
+
+    function percentRange(percents) {
+      const values = percents.concat(0);
+      const rawMin = Math.min(...values);
+      const rawMax = Math.max(...values);
+      const spread = (rawMax - rawMin) || 10;
+      return { min: rawMin - spread * CHART_PADDING_BELOW, max: rawMax + spread * CHART_PADDING_ABOVE };
+    }
+
+    function formatPercentTick(tick) {
+      return (tick > 0 ? '+' : '') + Math.round(tick) + '%';
+    }
+
+    function hoverPointsFor(trends) {
+      const byRun = new Map();
+      trends.forEach(trend => trend.points.forEach(point => {
+        const existing = byRun.get(point.runIndex);
+        if (!existing || point.y < existing.y) byRun.set(point.runIndex, { ...point, status: 'keep', isCrash: false });
+      }));
+      return [...byRun.values()];
+    }
+
+    function drawZeroRule(ctx, geo) {
+      const y = geo.metricToY(0);
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(CHART_MARGINS.left, y);
+      ctx.lineTo(geo.canvasWidth - CHART_MARGINS.right, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function drawTrendDots(ctx, trend, highlightRunIndex) {
+      const kneeIndex = session.bestRunIndex;
+      trend.points.forEach(point => {
+        const emphasized = point.runIndex === kneeIndex || point.runIndex === highlightRunIndex;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, emphasized ? POINT_RADIUS_HIGHLIGHT : POINT_RADIUS - 1, 0, Math.PI * 2);
+        ctx.fillStyle = trend.def.color;
+        ctx.fill();
+        if (point.runIndex !== kneeIndex) return;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+    }
+
+    function drawGrid(ctx, geo, formatTick) {
       const step = chooseTickStep(geo.metricRange);
       let tick = Math.ceil(geo.metricMin / step) * step;
 
@@ -737,18 +1078,18 @@
 
         withLabelStyle(ctx, (c) => {
           c.textAlign = 'right';
-          c.fillText(formatMetric(tick), CHART_MARGINS.left - 8, y + 3);
+          c.fillText(formatTick(tick), CHART_MARGINS.left - 8, y + 3);
         });
 
         tick += step;
       }
     }
 
-    function drawCurve(ctx, points) {
+    function drawCurve(ctx, points, color = COLORS.line) {
       const linePoints = points.filter(p => !p.isCrash);
       if (linePoints.length < 2) return;
 
-      ctx.strokeStyle = COLORS.line;
+      ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
@@ -867,7 +1208,7 @@
       if (!chartState.points.length) return;
 
       const rect = event.target.getBoundingClientRect();
-      const nearest = findNearestPoint(event.clientX - rect.left, event.clientY - rect.top);
+      const nearest = findNearestPoint(event.clientX - rect.left, event.clientY - rect.top, isAllObjectivesChart());
       if (!nearest || nearest.distance > HOVER_DISTANCE_THRESHOLD) return hideChartTooltip();
 
       chartState.activeRunIndex = nearest.point.runIndex;
@@ -875,10 +1216,10 @@
       showChartTooltip(nearest.point);
     }
 
-    function findNearestPoint(mouseX, mouseY) {
+    function findNearestPoint(mouseX, mouseY, byRunOnly) {
       let best = null;
       chartState.points.forEach(point => {
-        const distance = Math.hypot(point.x - mouseX, point.y - mouseY);
+        const distance = byRunOnly ? Math.abs(point.x - mouseX) : Math.hypot(point.x - mouseX, point.y - mouseY);
         if (!best || distance < best.distance) best = { point, distance };
       });
       return best;
@@ -925,6 +1266,7 @@
     }
 
     function tooltipHtml(run, runIndex) {
+      if (isAllObjectivesChart()) return objectivesTooltipHtml(run, runIndex);
       return [
         tooltipHeader(run, runIndex),
         tooltipBaselineDelta(run),
@@ -934,26 +1276,46 @@
       ].join('');
     }
 
+    function objectivesTooltipHtml(run, runIndex) {
+      const knee = runIndex === session.bestRunIndex ? ' · knee' : '';
+      const lines = session.objectives.objectives.map(def => {
+        const value = metricValue(run, def.name);
+        const delta = computeDeltaPercent(value, def.baseline);
+        return '<div class="tt-line"><span class="swatch" style="background:' + def.color + '"></span>'
+          + escapeHtml(def.name + ' ' + formatValue(value, def.unit))
+          + ' <span class="delta ' + classifyDelta(delta, def.direction) + '">' + formatDelta(delta) + '</span></div>';
+      });
+      return '<div class="tt-run">Run ' + runLabel(run, runIndex) + knee + '</div>'
+        + lines.join('') + tooltipStatus(run) + tooltipDescription(run);
+    }
+
     function tooltipHeader(run, runIndex) {
       return '<div class="tt-run">Run ' + runLabel(run, runIndex) + '</div>'
-           + '<div class="tt-metric">' + escapeHtml(metricDisplay(run)) + '</div>';
+           + '<div class="tt-metric">' + escapeHtml(seriesDisplay(run, chartState.series)) + '</div>';
+    }
+
+    function seriesDisplay(run, series) {
+      if (isCrashRun(run, series)) return 'crash';
+      return formatValue(series.valueOf(run), series.unit);
     }
 
     function tooltipBaselineDelta(run) {
-      const delta = computeDeltaPercent(run.metric, session.baseline);
+      const series = chartState.series;
+      const delta = computeDeltaPercent(series.valueOf(run), series.baseline);
       if (delta == null) return '';
       return tooltipDeltaLine(delta, 'vs baseline');
     }
 
     function tooltipBestDelta(run, runIndex) {
+      const value = chartState.series.valueOf(run);
       const bestBefore = findBestBeforeRun(runIndex);
-      if (bestBefore == null || run.metric <= 0 || run.metric === bestBefore) return '';
-      return tooltipDeltaLine(computeDeltaPercent(run.metric, bestBefore), 'vs best so far');
+      if (bestBefore == null || !(value > 0) || value === bestBefore) return '';
+      return tooltipDeltaLine(computeDeltaPercent(value, bestBefore), 'vs best so far');
     }
 
     function tooltipDeltaLine(delta, label) {
       if (delta == null) return '';
-      const cls = classifyDelta(delta, session.direction);
+      const cls = classifyDelta(delta, chartState.series.direction);
       return '<div class="tt-delta ' + cls + '">' + formatDelta(delta) + ' ' + label + '</div>';
     }
 
@@ -967,11 +1329,12 @@
     }
 
     function findBestBeforeRun(runIndex) {
+      const series = chartState.series;
       let best = null;
       for (let i = 0; i < runIndex; i += 1) {
-        const metric = session.runs[i]?.metric;
+        const metric = series.valueOf(session.runs[i]);
         if (!metric || metric <= 0) continue;
-        if (best == null || isBetter(metric, best)) best = metric;
+        if (best == null || isBetterIn(metric, best, series.direction)) best = metric;
       }
       return best;
     }
@@ -997,7 +1360,7 @@
     }
 
     function computeDeltaPercent(value, baseline) {
-      if (!baseline || value <= 0) return null;
+      if (!baseline || value == null || value <= 0) return null;
       return ((value - baseline) / baseline) * 100;
     }
 
@@ -1015,8 +1378,12 @@
     }
 
     function formatMetric(value) {
+      return formatValue(value, session.metricUnit);
+    }
+
+    function formatValue(value, unit) {
       if (value == null || Number.isNaN(value)) return '—';
-      return Number(value).toFixed(2) + session.metricUnit;
+      return Number(value).toFixed(2) + (unit || '');
     }
 
     function formatConfidence(confidence) {
@@ -1026,7 +1393,11 @@
     }
 
     function isBetter(nextValue, currentValue) {
-      if (session.direction === 'higher') return nextValue > currentValue;
+      return isBetterIn(nextValue, currentValue, session.direction);
+    }
+
+    function isBetterIn(nextValue, currentValue, direction) {
+      if (direction === 'higher') return nextValue > currentValue;
       return nextValue < currentValue;
     }
 
@@ -1084,6 +1455,15 @@
       dotBestSize: 12,
       statsLabelSize: 19,
       statsValueSize: 42,
+      maxObjectiveRows: 3,
+      objectiveRowHeight: 58,
+      objectiveNameSize: 24,
+      objectiveValueSize: 40,
+      objectiveMinValueSize: 24,
+      objectiveColumnGap: 28,
+      objectiveChartGap: 26,
+      objectiveDotSize: 7,
+      swatchSpace: 28,
     };
 
     let shareLogoImage = null;
@@ -1137,8 +1517,12 @@
 
       shareDrawBg(ctx);
       shareDrawBrand(ctx);
-      shareDrawMetric(ctx);
-      shareDrawChart(ctx);
+      if (isMultiObjective()) {
+        shareDrawObjectives(ctx);
+      } else {
+        shareDrawMetric(ctx);
+        shareDrawChart(ctx);
+      }
       shareDrawStats(ctx);
       shareDrawBorder(ctx);
 
@@ -1189,6 +1573,158 @@
       const metricLayout = shareDrawMetricValues(ctx, anchor, y);
       shareDrawMetricDelta(ctx, metricLayout);
       ctx.textBaseline = 'top';
+    }
+
+    function shareDrawObjectives(ctx) {
+      const anchor = shareMetricAnchor();
+      const shown = shareShownObjectives();
+      let y = shareDrawSessionName(ctx, anchor);
+      y = shareDrawObjectiveRows(ctx, shown, anchor.x, y);
+      y = shareDrawHiddenObjectives(ctx, anchor.x, y, session.objectives.objectives.length - shown.length);
+      shareDrawObjectiveChart(ctx, shown, y + shareSettings.objectiveChartGap);
+      ctx.textBaseline = 'top';
+    }
+
+    function shareShownObjectives() {
+      return [...session.objectives.objectives]
+        .sort((a, b) => b.weight - a.weight)
+        .slice(0, shareSettings.maxObjectiveRows);
+    }
+
+    function shareDrawObjectiveRows(ctx, shown, x, top) {
+      const layout = shareObjectiveRowLayout(ctx, shown, x);
+      shown.forEach((def, index) => {
+        const baselineY = top + index * shareSettings.objectiveRowHeight + shareSettings.objectiveValueSize;
+        shareDrawObjectiveName(ctx, def, x, baselineY);
+        shareDrawObjectiveChange(ctx, def, layout, baselineY);
+        shareDrawObjectiveDelta(ctx, def, layout.deltaRight, baselineY);
+      });
+      return top + shown.length * shareSettings.objectiveRowHeight;
+    }
+
+    function shareObjectiveRowLayout(ctx, shown, x) {
+      ctx.font = shareObjectiveNameFont();
+      const nameWidth = Math.max(...shown.map(def => ctx.measureText(shareObjectiveLabel(def)).width));
+      ctx.font = shareObjectiveDeltaFont();
+      const deltaWidth = Math.max(...shown.map(def => ctx.measureText(shareObjectiveDeltaText(def)).width));
+      const valuesX = x + shareSettings.swatchSpace + nameWidth + shareSettings.objectiveColumnGap;
+      const deltaRight = SHARE_W - sharePad().right;
+      const valuesWidth = deltaRight - deltaWidth - shareSettings.objectiveColumnGap - valuesX;
+      return { valuesX, deltaRight, valueSize: shareFitValueSize(ctx, shown, valuesWidth) };
+    }
+
+    function shareFitValueSize(ctx, shown, maxWidth) {
+      let size = shareSettings.objectiveValueSize;
+      const widest = () => {
+        ctx.font = '800 ' + size + 'px ' + SHARE_MONO;
+        return Math.max(...shown.map(def => ctx.measureText(formatChange(def)).width));
+      };
+      while (size > shareSettings.objectiveMinValueSize && widest() > maxWidth) size -= 2;
+      return size;
+    }
+
+    function shareObjectiveLabel(def) {
+      return def.name.toUpperCase() + (def.weight !== 1 ? ' ' + def.weight + '×' : '');
+    }
+
+    function shareObjectiveNameFont() {
+      return '700 ' + shareSettings.objectiveNameSize + 'px ' + SHARE_SANS;
+    }
+
+    function shareObjectiveDeltaFont() {
+      return '800 ' + shareSettings.objectiveValueSize + 'px ' + SHARE_MONO;
+    }
+
+    function shareDrawObjectiveName(ctx, def, x, baselineY) {
+      const swatchRadius = shareSettings.objectiveNameSize / 3;
+      ctx.beginPath();
+      ctx.arc(x + swatchRadius, baselineY - shareSettings.objectiveNameSize / 3, swatchRadius, 0, Math.PI * 2);
+      ctx.fillStyle = def.color;
+      ctx.fill();
+
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = shareObjectiveNameFont();
+      ctx.fillStyle = '#c9d1d9';
+      ctx.fillText(shareObjectiveLabel(def), x + shareSettings.swatchSpace, baselineY);
+    }
+
+    function shareDrawObjectiveChange(ctx, def, layout, baselineY) {
+      ctx.font = '800 ' + layout.valueSize + 'px ' + SHARE_MONO;
+      const baselineText = formatValue(def.baseline, def.unit) + ' → ';
+      ctx.fillStyle = '#8b949e';
+      ctx.fillText(baselineText, layout.valuesX, baselineY);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(formatValue(def.value, def.unit), layout.valuesX + ctx.measureText(baselineText).width, baselineY);
+    }
+
+    function shareDrawObjectiveDelta(ctx, def, right, baselineY) {
+      ctx.font = shareObjectiveDeltaFont();
+      ctx.fillStyle = { good: '#3fb950', bad: '#f85149', muted: '#8b949e' }[changeClass(def)];
+      ctx.textAlign = 'right';
+      ctx.fillText(shareObjectiveDeltaText(def), right, baselineY);
+      ctx.textAlign = 'left';
+    }
+
+    function shareObjectiveDeltaText(def) {
+      if (def.deltaPct == null) return '—';
+      return (def.deltaPct < 0 ? '\u2193' : '\u2191') + Math.abs(def.deltaPct).toFixed(1) + '%';
+    }
+
+    function shareDrawHiddenObjectives(ctx, x, y, hiddenCount) {
+      if (hiddenCount <= 0) return y;
+      ctx.textBaseline = 'top';
+      ctx.font = '600 ' + shareSettings.statsLabelSize + 'px ' + SHARE_SANS;
+      ctx.fillStyle = '#8b949e';
+      ctx.fillText('+' + hiddenCount + ' more objective' + (hiddenCount === 1 ? '' : 's'), x + shareSettings.swatchSpace, y);
+      return y + shareSettings.statsLabelSize + 8;
+    }
+
+    function shareDrawObjectiveChart(ctx, shown, top) {
+      const trends = objectiveTrends(shown).filter(trend => trend.points.length > 0);
+      if (trends.length === 0) return;
+
+      const pad = sharePad();
+      const box = { left: pad.left, right: SHARE_W - pad.right, top, bottom: SHARE_H - shareSettings.chartBottomOffset };
+      const runIndexes = [...new Set(trends.flatMap(trend => trend.points.map(point => point.runIndex)))].sort((a, b) => a - b);
+      const range = percentRange(trends.flatMap(trend => trend.points.map(point => point.pct)));
+      const toX = runIndex => runIndexes.length <= 1
+        ? (box.left + box.right) / 2
+        : box.left + (runIndexes.indexOf(runIndex) / (runIndexes.length - 1)) * (box.right - box.left);
+      const toY = pct => box.bottom - ((pct - range.min) / (range.max - range.min)) * (box.bottom - box.top);
+
+      shareDrawZeroRule(ctx, box, toY(0));
+      const placed = trends.map(trend => ({
+        def: trend.def,
+        points: trend.points.map(point => ({ x: toX(point.runIndex), y: toY(point.pct), runIndex: point.runIndex })),
+      }));
+      placed.forEach(trend => shareDrawCurve(ctx, trend.points, trend.def.color));
+      placed.forEach(trend => shareDrawTrendDots(ctx, trend));
+    }
+
+    function shareDrawZeroRule(ctx, box, y) {
+      ctx.strokeStyle = 'rgba(139,148,158,0.45)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(box.left, y);
+      ctx.lineTo(box.right, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function shareDrawTrendDots(ctx, trend) {
+      trend.points.forEach(point => {
+        const isKnee = point.runIndex === session.bestRunIndex;
+        const radius = isKnee ? shareSettings.dotBestSize : shareSettings.objectiveDotSize;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = trend.def.color;
+        ctx.fill();
+        if (!isKnee) return;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      });
     }
 
     function shareMetricAnchor() {
@@ -1287,13 +1823,13 @@
       shareDrawDots(ctx, drawable, dotPts, indices, bestIdx);
     }
 
-    function shareDrawCurve(ctx, pts) {
+    function shareDrawCurve(ctx, pts, color = 'rgba(88,166,255,0.9)') {
       if (pts.length < 2) return;
 
       ctx.lineWidth = shareSettings.lineWidth;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(88,166,255,0.9)';
+      ctx.strokeStyle = color;
 
       if (pts.length === 2) {
         ctx.beginPath();
@@ -1445,12 +1981,7 @@
       ctx.lineTo(SHARE_W - pad.right, y - 22);
       ctx.stroke();
 
-      const kept = session.runs.filter(r => r.status === 'keep').length;
-      const stats = [
-        { label: 'RUNS', value: String(session.runs.length), color: '#c9d1d9' },
-        { label: 'KEPT', value: String(kept), color: '#3fb950' },
-        { label: 'DIRECTION', value: session.direction, color: '#c9d1d9' },
-      ];
+      const stats = shareStats();
       const spacing = (SHARE_W - pad.left - pad.right) / stats.length;
       let x = pad.left;
       stats.forEach(s => {
@@ -1463,6 +1994,22 @@
         ctx.fillText(s.value, x, y + 28);
         x += spacing;
       });
+    }
+
+    function shareStats() {
+      const kept = session.runs.filter(r => r.status === 'keep').length;
+      const common = [
+        { label: 'RUNS', value: String(session.runs.length), color: '#c9d1d9' },
+        { label: 'KEPT', value: String(kept), color: '#3fb950' },
+      ];
+      if (!isMultiObjective()) return [...common, { label: 'DIRECTION', value: session.direction, color: '#c9d1d9' }];
+      return [...common, ...shareObjectiveStats(session.objectives)];
+    }
+
+    function shareObjectiveStats(view) {
+      const knee = { label: 'KNEE #' + (view.kneeRun ?? '—'), value: formatSignedPercent(view.kneeDeltaPct), color: view.kneeDeltaPct > 0 ? '#3fb950' : '#c9d1d9' };
+      if (view.strategy !== 'pareto') return [knee];
+      return [knee, { label: 'FRONTIER', value: view.frontierRuns.length + ' runs', color: '#c9d1d9' }];
     }
 
     function shareDrawBorder(ctx) {

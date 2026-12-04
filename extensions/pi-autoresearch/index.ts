@@ -52,9 +52,10 @@ import {
   firstSuccessfulRun,
   firstComparableBaseline,
 } from "./jsonl.ts";
-import { resolveSecondaryDirection, projectLog } from "./projection.ts";
+import { resolveSecondaryDirection, projectLog, projectObjectives, type ObjectivesView } from "./projection.ts";
 import { restoreLastKeptCode, SESSION_FILE_EXCLUDES } from "./attempts.ts";
 import {
+  buildParetoCandidates,
   classifyCandidate,
   classifyGeoMeanCandidate,
   computeGeoMeanMinDeltaPercent,
@@ -65,7 +66,6 @@ import {
   findValidBaseline,
   frontierBranchName,
   hasValidObjectives,
-  type CandidatePoint,
   type ObjectiveDef,
   type SelectionStrategy,
 } from "./pareto.ts";
@@ -1143,6 +1143,34 @@ function refreshConfigLimits(cwd: string, state: ExperimentState): void {
   }
 }
 
+function applyReconstructedState(state: ExperimentState, reconstructed: ReturnType<typeof reconstructJsonlState>): void {
+  state.name = reconstructed.name;
+  state.metricName = reconstructed.metricName;
+  state.metricUnit = reconstructed.metricUnit;
+  state.bestDirection = reconstructed.bestDirection;
+  state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
+  if (reconstructed.selectionStrategy) state.selectionStrategy = reconstructed.selectionStrategy;
+  if (reconstructed.maxRegressionPercent !== undefined) state.maxRegressionPercent = reconstructed.maxRegressionPercent;
+  if (reconstructed.maxIterations !== undefined) state.maxExperiments = reconstructed.maxIterations;
+  state.currentSegment = reconstructed.currentSegment;
+  state.results = reconstructed.results.map((result) => ({
+    ...result,
+    metrics: { ...result.metrics },
+  }));
+  state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
+  if (state.results.length === 0) return;
+  state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
+  state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
+}
+
+/** What the browser dashboard reads beside the raw log: the objectives as the TUI sees them, config.json applied. */
+export function dashboardView(cwd: string, jsonlContent: string): { objectives: ObjectivesView | null } {
+  const state = createExperimentState();
+  applyReconstructedState(state, reconstructJsonlState(jsonlContent));
+  refreshConfigLimits(cwd, state);
+  return { objectives: projectObjectives(state) };
+}
+
 function createSessionRuntime(): AutoresearchRuntime {
   return {
     loop: loop.init(),
@@ -1206,25 +1234,6 @@ export function renderRecentSparkline(
     }
   }
   return items.join(" ");
-}
-
-function buildParetoCandidates(
-  results: readonly ExperimentResult[],
-  segment: number,
-  primaryName: string,
-): CandidatePoint[] {
-  const out: CandidatePoint[] = [];
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i];
-    if (r.ignored || r.segment !== segment || r.status !== "keep") continue;
-    out.push({
-      run: i + 1,
-      commit: r.commit,
-      description: r.description,
-      values: { [primaryName]: r.metric, ...(r.metrics ?? {}) },
-    });
-  }
-  return out;
 }
 
 function renderDashboardLines(
@@ -2053,25 +2062,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     let loadedFromSessionOrJsonl = false;
     const applyReconstructed = (reconstructed: ReturnType<typeof reconstructJsonlState>) => {
       if (movedInTree) restoreSettingsFile(ctx.cwd, reconstructed);
-      state.name = reconstructed.name;
-      state.metricName = reconstructed.metricName;
-      state.metricUnit = reconstructed.metricUnit;
-      state.bestDirection = reconstructed.bestDirection;
-      state.objectives = reconstructed.objectives.map((o) => ({ ...o }));
-      if (reconstructed.selectionStrategy) state.selectionStrategy = reconstructed.selectionStrategy;
-      if (reconstructed.maxRegressionPercent !== undefined) state.maxRegressionPercent = reconstructed.maxRegressionPercent;
-      if (reconstructed.maxIterations !== undefined) state.maxExperiments = reconstructed.maxIterations;
-      state.currentSegment = reconstructed.currentSegment;
-      state.results = reconstructed.results.map((result) => ({
-        ...result,
-        metrics: { ...result.metrics },
-      }));
-      state.secondaryMetrics = reconstructed.secondaryMetrics.map((metric) => ({ ...metric }));
-      if (state.results.length > 0) {
-        loadedFromSessionOrJsonl = true;
-        state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
-        state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
-      }
+      applyReconstructedState(state, reconstructed);
+      if (state.results.length > 0) loadedFromSessionOrJsonl = true;
     };
 
     if (movedInTree) {
@@ -4273,6 +4265,8 @@ function buildHistoryAnnotations(
   let dashboardServer: Server | null = null;
   let dashboardServerPort: number | null = null;
   let dashboardServerWorkDir: string | null = null;
+  /** Where `.auto/config.json` lives (ctx.cwd), which differs from the log's workDir when workingDir is set. */
+  let dashboardServerConfigDir: string | null = null;
   let dashboardServerHtmlPath: string | null = null;
   let dashboardExportDir: string | null = null;
   const dashboardSseClients = new Set<ServerResponse>();
@@ -4313,6 +4307,7 @@ function buildHistoryAnnotations(
     dashboardServer = null;
     dashboardServerPort = null;
     dashboardServerWorkDir = null;
+    dashboardServerConfigDir = null;
     dashboardServerHtmlPath = null;
     dashboardExportDir = null;
   }
@@ -4341,6 +4336,17 @@ function buildHistoryAnnotations(
   function fileContentType(filePath: string): string {
     const ext = path.extname(filePath).toLowerCase();
     return CONTENT_TYPES[ext] ?? "application/octet-stream";
+  }
+
+  function writeDashboardView(workDir: string, res: ServerResponse): void {
+    try {
+      const view = dashboardView(dashboardServerConfigDir ?? workDir, readJsonlContent(workDir));
+      res.writeHead(200, { "Content-Type": CONTENT_TYPES[".json"], "Cache-Control": "no-store" });
+      res.end(JSON.stringify(view));
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
   }
 
   function resolveServedFile(workDir: string, requestPath: string): string | null {
@@ -4401,6 +4407,11 @@ function buildHistoryAnnotations(
           return;
         }
 
+        if (url.pathname === "/view.json") {
+          writeDashboardView(resolvedWorkDir, res);
+          return;
+        }
+
         const filePath = resolveServedFile(resolvedWorkDir, url.pathname);
         if (!filePath) {
           res.writeHead(404);
@@ -4447,6 +4458,7 @@ function buildHistoryAnnotations(
     try {
       const { exportDir, htmlPath } = writeDashboardFile(workDir);
       const port = await startStaticServer(workDir, htmlPath, exportDir);
+      dashboardServerConfigDir = ctx.cwd;
       const url = `http://127.0.0.1:${port}`;
       openInBrowser(url);
       ctx.ui.notify(`Dashboard at ${url} (live updates)`, "info");

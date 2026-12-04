@@ -57,6 +57,37 @@ export interface GeoMeanScore {
   violatedFloors: Array<{ name: string; regressionPct: number }>;
 }
 
+/** The run fields candidate selection reads; both live state and the reconstructed log satisfy it. */
+export interface CandidateSource {
+  commit: string;
+  description: string;
+  metric: number;
+  metrics?: Record<string, number>;
+  status: string;
+  segment: number;
+  ignored?: boolean;
+}
+
+/** Kept, non-ignored runs of one segment as candidates; run numbers are 1-based positions in the log. */
+export function buildParetoCandidates(
+  results: readonly CandidateSource[],
+  segment: number,
+  primaryName: string,
+): CandidatePoint[] {
+  const out: CandidatePoint[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    if (r.ignored || r.segment !== segment || r.status !== "keep") continue;
+    out.push({
+      run: i + 1,
+      commit: r.commit,
+      description: r.description,
+      values: { [primaryName]: r.metric, ...(r.metrics ?? {}) },
+    });
+  }
+  return out;
+}
+
 export const FRONTIER_BRANCH_PREFIX = "autoresearch/frontier/run-";
 
 export function frontierBranchName(run: number): string {
