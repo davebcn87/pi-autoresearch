@@ -147,7 +147,7 @@ All session files live in a single `.auto/` subfolder at the working-directory r
 |------|---------|
 | `.auto/prompt.md` | Session document — objective, metrics, files in scope, what's been tried. A fresh agent can resume from this alone. |
 | `.auto/measure.sh` | Benchmark script — pre-checks, runs the workload, outputs `METRIC name=number` lines. |
-| `.auto/log.jsonl` | Append-only log of every run (written by the tools). |
+| `.auto/log.jsonl` | Log of every run on the current session branch (written by the tools). |
 | `.auto/checks.sh` | *(optional)* Backpressure checks — tests, types, lint. Runs after each passing benchmark. Failures block `keep`. |
 | `.auto/hooks/` | *(optional)* Executable scripts (`before.sh`, `after.sh`) that fire around iterations. Stdout is delivered to the agent as a steer message. |
 
@@ -196,7 +196,7 @@ The agent runs autonomously: edit → `experiment` (which runs, checks, decides,
 Every result is recorded directly in **Pi's session tree** (`autoresearch-config` / `autoresearch-run` custom entries) and mirrored to a gitignored `.auto/log.jsonl` file. This means:
 
 - **Zero git pollution** — `.auto/` is auto-excluded in `.git/info/exclude`; code branches contain only clean code commits
-- **Tree- & branch-safe** — Pi `/tree` and `/fork` branch/rewind experiment history natively, and `git checkout autoresearch/frontier/run-<N>` never rewinds or conflicts with your log
+- **Tree- & branch-safe** — Pi `/tree` and `/fork` branch/rewind experiment history natively, together with the settings (strategy, weights, goal directions, regression floor, time goal) in force at that point, and `git checkout autoresearch/frontier/run-<N>` never rewinds or conflicts with your log
 - **Survives compactions & restarts** — Pi retains custom entries across compactions and `/resume`, while `.auto/prompt.md` captures high-level rules
 - **Human & tool readable** — `.auto/log.jsonl` remains available on disk for `jq`, `finalize.sh`, and the browser dashboard
 

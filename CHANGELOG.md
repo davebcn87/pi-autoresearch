@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-03
+
+### Breaking Changes
+
+- **Shorter tool names:** `experiment_init` is now `experiment_set` and `experiment_run` is now `experiment`. The reserved `TIMING` span is `experiment`; spans recorded under the earlier names still load. Playbooks (`.auto/prompt.md`), skills and hooks that name the tools need updating.
+- **Autoresearch starts only when you ask.** Opening Pi in a folder that already has `.auto/` used to turn the loop and its panel on. A session now starts with `/autoresearch`, `/autoresearch resume` or a skill. To continue an existing session in a new Pi, run `/autoresearch resume`.
+
+### Fixed
+
+- **Settings follow the session tree.** A change to the strategy, weights, goal directions, regression floor or time goal, from `/autoresearch config` or `experiment_set`, is recorded in Pi's session tree without starting a new baseline. `/tree` and `/fork` put back the settings that were in force at that point; before, they rewound the runs and left the newest settings in place. `.auto/config.json` remains the file every run reads, a plain session start keeps edits made to it by hand, and `maxIterations` is never changed by a tree move.
+- **`.auto/log.jsonl` follows the session tree too.** After `/tree` or `/fork`, the file holds the branch the session is on, so the dashboard, the compaction summary and finalize no longer see runs that were left behind. Pi's session tree still holds those runs, and moving back to them adds them to the file again. Hook entries, recorded learnings and history from earlier sessions stay.
+- **A `/tree` or `/fork` that leaves runs behind says so.** A notice names the runs, says where they stay (Pi's session tree, or the session a fork came from), and points out that the code does not move, with the `git reset --hard <sha>` that puts it back. The move itself is never held up, with one exception: if it would remove log entries written by another Pi session, which no branch of this session holds, it asks first.
+- **Renaming a session, or changing its goals alongside a `mode`, no longer splits the history into a new baseline when the session is reloaded.**
+
+### Added
+
+- **Runs can be ignored.** `experiment_set` takes `ignore_runs` (run number plus a required reason) and `unignore_runs`. An ignored run stops counting toward the baseline, best result, frontier and confidence, and stays in the log.
+- **`experiment_set` updates a running session.** Call it again to change the strategy, regression floor, run limit or time goal without a new baseline, or to set the loop to `on`, `paused` or `off`.
+
 ## [2.2.0] - 2026-11-30
 
 ### Breaking Changes

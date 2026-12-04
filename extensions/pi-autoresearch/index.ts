@@ -79,7 +79,11 @@ import {
   IGNORE_ENTRY_TYPE,
   RUN_ENTRY_TYPE,
   ensureAutoGitExcluded,
+  mirrorOfBranch,
+  mirrorRecordsOnlyOnDisk,
   reconstructFromSessionBranch,
+  runsRecordedIn,
+  type SessionEntryLike,
 } from "./session-log.ts";
 export { resolveSecondaryDirection, projectLog, selectExperimentTips };
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration, type ExperimentTiming } from "./timing.ts";
@@ -659,6 +663,105 @@ function writeConfigPatch(cwd: string, patch: Partial<AutoresearchConfig>): Auto
   const next: AutoresearchConfig = { ...current, ...patch };
   fs.writeFileSync(configPath, JSON.stringify(next, null, 2) + "\n");
   return next;
+}
+
+/**
+ * The config entry for the session tree: the metric definition plus every live setting,
+ * so `/tree` and `/fork` can put back the settings that were in force at that point.
+ */
+function configEntryPayload(state: ExperimentState, cwd: string, startsNewBaseline: boolean): Record<string, unknown> {
+  const file = readConfig(cwd);
+  const payload: Record<string, unknown> = {
+    name: state.name,
+    metricName: state.metricName,
+    metricUnit: state.metricUnit,
+    bestDirection: state.bestDirection,
+    selectionStrategy: state.selectionStrategy,
+    maxRegressionPercent: state.maxRegressionPercent,
+    maxIterations: state.maxExperiments,
+    experimentTimeGoalSeconds: readExperimentTimeGoalSeconds(cwd),
+  };
+  if (state.objectives.length >= 2 || !startsNewBaseline) payload.objectives = state.objectives;
+  if (file.objectiveWeights) payload.objectiveWeights = file.objectiveWeights;
+  if (file.objectiveDirections) payload.objectiveDirections = file.objectiveDirections;
+  if (!startsNewBaseline) payload.resetBaseline = false;
+  return payload;
+}
+
+/**
+ * Put the settings recorded in the log back into `.auto/config.json`, the working copy every run reads.
+ * `maxIterations` stays out: it is a spending cap users set by hand in the file, and rewinding must not lift it.
+ */
+function restoreSettingsFile(cwd: string, recorded: ReturnType<typeof reconstructJsonlState>): void {
+  if (recorded.selectionStrategy === undefined) return;
+  try {
+    writeConfigPatch(cwd, {
+      selectionStrategy: recorded.selectionStrategy,
+      maxRegressionPercent: recorded.maxRegressionPercent,
+      experimentTimeGoalSeconds: recorded.experimentTimeGoalSeconds,
+      objectiveWeights: recorded.objectiveWeights,
+      objectiveDirections: recorded.objectiveDirections,
+    });
+  } catch {
+    // best-effort: the file keeps its current settings
+  }
+}
+
+/**
+ * After a move in the session tree, make `.auto/log.jsonl` hold the branch the session is now on,
+ * so the dashboard, the compaction summary and finalize stop seeing the runs that were left behind.
+ * Pi's session tree still holds those runs, and moving back to them adds them to the file again.
+ */
+function trimMirrorToBranch(workDir: string, branchEntries: readonly SessionEntryLike[]): void {
+  const mirrorPath = autoresearchJsonlPath(workDir);
+  try {
+    if (!fs.existsSync(mirrorPath)) return;
+    const mirror = mirrorOfBranch(fs.readFileSync(mirrorPath, "utf-8"), branchEntries);
+    if (mirror !== null) fs.writeFileSync(mirrorPath, mirror);
+  } catch {
+    // best-effort: a stale mirror is better than a failed session restore
+  }
+}
+
+/**
+ * What to tell the user after a move leaves runs behind, or `null` when it leaves none.
+ * `staying` is the branch the session is on, `leaving` the entries it moved away from.
+ * A tree move keeps the runs in the same session; a fork keeps them in the session it came from.
+ */
+export function leftBehindNotice(
+  staying: readonly SessionEntryLike[],
+  leaving: readonly SessionEntryLike[],
+  move: "tree" | "fork",
+): string | null {
+  const left = runsRecordedIn(leaving);
+  if (left.length === 0) return null;
+
+  const one = left.length === 1;
+  const named = one ? `run #${left[0].run}` : `runs #${left[0].run}–#${left.at(-1)!.run}`;
+  const where =
+    move === "tree"
+      ? `${one ? "It stays" : "They stay"} in Pi's session tree: move back and ${one ? "it returns" : "they return"}.`
+      : `${one ? "It stays" : "They stay"} in the session you forked from.`;
+  const lines = [`${move === "tree" ? "Left" : "Forking leaves"} autoresearch ${named} behind. ${where}`];
+
+  const keptCount = left.filter((run) => run.status === "keep").length;
+  if (keptCount > 0) {
+    const lastKeptCommit = runsRecordedIn(staying).filter((run) => run.status === "keep" && run.commit).at(-1)?.commit;
+    const putBack = lastKeptCommit ? ` To put the code back too: git reset --hard ${lastKeptCommit}` : "";
+    lines.push(`Your code does not move: ${keptCount} of ${left.length} ${keptCount === 1 ? "was" : "were"} kept, and the commits stay in git.${putBack}`);
+  }
+  return lines.join("\n");
+}
+
+/** The one move that destroys something: log entries no branch of this session holds would leave the file. */
+export function removalQuestion(recordsOnlyOnDisk: number): { title: string; message: string } {
+  const one = recordsOnlyOnDisk === 1;
+  return {
+    title: `Remove ${recordsOnlyOnDisk} log ${one ? "entry" : "entries"} for good?`,
+    message:
+      `${recordsOnlyOnDisk} ${one ? "entry" : "entries"} in \`.auto/log.jsonl\` ${one ? "was" : "were"} written by another Pi session and ${one ? "is" : "are"} not in this tree. ` +
+      `This move removes ${one ? "it" : "them"} from the file, and ${one ? "it" : "they"} cannot be brought back.`,
+  };
 }
 
 /** Read the config file (.auto/config.json, legacy autoresearch.config.json) from the given directory (always ctx.cwd) */
@@ -1913,11 +2016,25 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }
   };
 
+  /** Record the settings now in force, without starting a new baseline, in the session tree and its mirror. */
+  const recordSettings = (ctx: ExtensionContext): void => {
+    if (!hasSessionLog(ctx)) return;
+    const state = getRuntime(ctx).state;
+    refreshConfigLimits(ctx.cwd, state);
+    const payload = configEntryPayload(state, ctx.cwd, false);
+    pi.appendEntry(CONFIG_ENTRY_TYPE, payload);
+    try {
+      fs.appendFileSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)), JSON.stringify({ type: "config", ...payload }) + "\n");
+    } catch {
+      // best-effort mirror
+    }
+  };
+
   // -----------------------------------------------------------------------
   // State reconstruction
   // -----------------------------------------------------------------------
 
-  const reloadExperimentData = (ctx: ExtensionContext): void => {
+  const reloadExperimentData = (ctx: ExtensionContext, movedInTree = false): void => {
     const runtime = getRuntime(ctx);
     runtime.state = createExperimentState();
 
@@ -1935,6 +2052,7 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     }>;
     let loadedFromSessionOrJsonl = false;
     const applyReconstructed = (reconstructed: ReturnType<typeof reconstructJsonlState>) => {
+      if (movedInTree) restoreSettingsFile(ctx.cwd, reconstructed);
       state.name = reconstructed.name;
       state.metricName = reconstructed.metricName;
       state.metricUnit = reconstructed.metricUnit;
@@ -1956,6 +2074,10 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
       }
     };
 
+    if (movedInTree) {
+      trimMirrorToBranch(workDir, branchEntries);
+      broadcastDashboardUpdate(workDir);
+    }
     const fromBranch = reconstructFromSessionBranch(branchEntries);
     if (fromBranch) {
       applyReconstructed(fromBranch);
@@ -2018,8 +2140,8 @@ export default function autoresearchExtension(pi: ExtensionAPI) {
     return lastActivation?.paused && files ? "paused" : "off";
   };
 
-  const restoreSession = async (ctx: ExtensionContext): Promise<void> => {
-    reloadExperimentData(ctx);
+  const restoreSession = async (ctx: ExtensionContext, movedInTree = false): Promise<void> => {
+    reloadExperimentData(ctx, movedInTree);
     const files = hasSessionLog(ctx) || hasAutoresearchRules(ctx);
     await dispatch(ctx, { type: "session_restored", mode: restoredMode(ctx, files), files });
     updateWidget(ctx);
@@ -2219,8 +2341,63 @@ function buildHistoryAnnotations(
     }
   });
 
-  pi.on("session_start", async (_e, ctx) => restoreSession(ctx));
-  pi.on("session_tree", async (_e, ctx) => restoreSession(ctx));
+  /**
+   * Pi's `/tree` and `/fork` never ask, because nothing is lost. The one exception here: log entries
+   * that no branch of this session holds would be removed for good. Without a UI the move goes ahead.
+   */
+  const confirmRemovingLogEntries = async (
+    ctx: ExtensionContext,
+    staying: readonly SessionEntryLike[],
+  ): Promise<{ cancel: true } | undefined> => {
+    const lost = recordsOnlyOnDisk(ctx, staying);
+    if (lost === 0 || !ctx.hasUI) return undefined;
+    const question = removalQuestion(lost);
+    return (await ctx.ui.confirm(question.title, question.message)) ? undefined : { cancel: true };
+  };
+
+  const recordsOnlyOnDisk = (ctx: ExtensionContext, staying: readonly SessionEntryLike[]): number => {
+    try {
+      const mirror = fs.readFileSync(autoresearchJsonlPath(resolveWorkDir(ctx.cwd)), "utf-8");
+      return mirrorRecordsOnlyOnDisk(mirror, staying, ctx.sessionManager.getEntries() as unknown as SessionEntryLike[]);
+    } catch {
+      return 0;
+    }
+  };
+
+  type IdentifiedEntry = SessionEntryLike & { id?: string };
+  const branchTo = (ctx: ExtensionContext, leafId?: string) =>
+    ctx.sessionManager.getBranch(leafId) as unknown as IdentifiedEntry[];
+
+  const tellWhatWasLeftBehind = (ctx: ExtensionContext, notice: string | null): void => {
+    if (notice && ctx.hasUI) ctx.ui.notify(notice, "info");
+  };
+
+  pi.on("session_before_tree", async (event, ctx) =>
+    confirmRemovingLogEntries(ctx, branchTo(ctx, event.preparation.targetId)));
+
+  pi.on("session_before_fork", async (event, ctx) => {
+    const current = branchTo(ctx);
+    const forkedFrom = current.findIndex((entry) => entry.id === event.entryId);
+    if (forkedFrom < 0) return undefined;
+    const stayingCount = event.position === "at" ? forkedFrom + 1 : forkedFrom;
+    const staying = current.slice(0, stayingCount);
+    const declined = await confirmRemovingLogEntries(ctx, staying);
+    // Said before the fork: the new session no longer holds the runs it leaves, so it could not say it after.
+    if (!declined) tellWhatWasLeftBehind(ctx, leftBehindNotice(staying, current.slice(stayingCount), "fork"));
+    return declined;
+  });
+
+  // Moving within the tree (or forking from it) takes the settings recorded at that point.
+  // A plain start keeps `.auto/config.json` as it is, so edits made by hand survive.
+  pi.on("session_start", async (e, ctx) => restoreSession(ctx, e?.reason === "fork"));
+  pi.on("session_tree", async (event, ctx) => {
+    await restoreSession(ctx, true);
+    if (!event?.oldLeafId) return;
+    const staying = branchTo(ctx);
+    const stillHere = new Set(staying.map((entry) => entry.id));
+    const leaving = branchTo(ctx, event.oldLeafId).filter((entry) => !stillHere.has(entry.id));
+    tellWhatWasLeftBehind(ctx, leftBehindNotice(staying, leaving, "tree"));
+  });
   pi.on("session_before_switch", async () => {
     clearOverlay();
   });
@@ -2516,15 +2693,7 @@ function buildHistoryAnnotations(
 
         refreshConfigLimits(ctx.cwd, state);
 
-        const configPayload: Record<string, unknown> = {
-          name: state.name,
-          metricName: state.metricName,
-          metricUnit: state.metricUnit,
-          bestDirection: state.bestDirection,
-        };
-        if (state.objectives.length >= 2) {
-          configPayload.objectives = state.objectives;
-        }
+        const configPayload = configEntryPayload(state, ctx.cwd, isReinit || state.results.length === 0);
         pi.appendEntry(CONFIG_ENTRY_TYPE, configPayload);
         try {
           ensureParentDir(jsonlPath);
@@ -2545,6 +2714,7 @@ function buildHistoryAnnotations(
           };
         }
       } else {
+        if (Object.keys(cfgPatch).length > 0) recordSettings(ctx);
         // Recompute baseline & confidence after ignore/unignore or config-only patch
         state.bestMetric = findBaselineMetric(state.results, state.currentSegment);
         state.confidence = computeConfidence(state.results, state.currentSegment, state.bestDirection);
@@ -3884,8 +4054,10 @@ function buildHistoryAnnotations(
     let floorPct: number | null = state.maxRegressionPercent;
     let timeGoalSecs: number = readExperimentTimeGoalSeconds(ctx.cwd);
     let selected = 0;
+    let settingsChanged = false;
 
     const persistLive = () => {
+      settingsChanged = true;
       const objectiveWeights: Record<string, number> = {};
       const objectiveDirections: Record<string, "lower" | "higher"> = {};
       for (const m of metrics) {
@@ -4015,6 +4187,8 @@ function buildHistoryAnnotations(
         },
       }
     );
+    // One entry per visit to the screen, however many values were stepped through.
+    if (settingsChanged) recordSettings(ctx);
   }
 
   // -----------------------------------------------------------------------
