@@ -57,6 +57,7 @@ import { restoreLastKeptCode, SESSION_FILE_EXCLUDES } from "./attempts.ts";
 import {
   classifyCandidate,
   classifyGeoMeanCandidate,
+  computeGeoMeanMinDeltaPercent,
   computeGeoMeanScore,
   computeParetoFrontier,
   findCrossoverPair,
@@ -229,6 +230,7 @@ interface RunDetails {
   metricName: string;
   metricUnit: string;
   timing?: ExperimentTiming;
+  discardReason?: string;
   logged?: boolean;
   incompatibleOutput?: boolean;
   experiment?: ExperimentResult;
@@ -2568,8 +2570,15 @@ function buildHistoryAnnotations(
       const limitNote = state.maxExperiments !== null ? `\nMax iterations: ${state.maxExperiments} (from .auto/config.json)` : "";
       const workDirNote = workDir !== ctx.cwd ? `\nWorking directory: ${workDir}` : "";
       const changesNote = changes.length > 0 ? `\nUpdated: ${changes.join(", ")}` : "";
+      const effectiveGeoMeanMinDelta =
+        state.objectives.length >= 2 && state.selectionStrategy === "geomean"
+          ? computeGeoMeanMinDeltaPercent(state.objectives)
+          : 0;
+      const effectiveMinDeltaNote = effectiveGeoMeanMinDelta > 0
+        ? ` (effective geo-mean min_delta_percent: ${effectiveGeoMeanMinDelta.toFixed(2)}%)`
+        : "";
       const objectivesSummary = state.objectives.length >= 2
-        ? `\nMulti-objective (${state.selectionStrategy === "geomean" ? "weighted geo-mean Pareto knee" : "full Pareto frontier"}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction}${(o.weight ?? 1) !== 1 ? `, ${o.weight}×` : ""})`).join(", ")} — edit weights/strategy anytime via /autoresearch config`
+        ? `\nMulti-objective (${state.selectionStrategy === "geomean" ? "weighted geo-mean Pareto knee" : "full Pareto frontier"}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction}${(o.weight ?? 1) !== 1 ? `, ${o.weight}×` : ""}${o.minDeltaPercent ? `, min Δ ${o.minDeltaPercent}%` : ""})`).join(", ")}${effectiveMinDeltaNote} — edit weights/strategy anytime via /autoresearch config`
         : `\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)`;
       return {
         content: [{
@@ -3051,7 +3060,7 @@ function buildHistoryAnnotations(
       let paretoDominatedRuns: number[] = [];
       let paretoDominatedBy: number[] = [];
       let geoMeanSummaryNote = "";
-      let geoMeanDiscardReason = "";
+      let discardReason = "";
       if (!benchmarkPassed) {
         status = "crash";
         metric = 0;
@@ -3080,7 +3089,7 @@ function buildHistoryAnnotations(
           geoMeanSummaryNote = `Knee (geomean): ${verdict.score.deltaPct >= 0 ? "+" : ""}${verdict.score.deltaPct.toFixed(1)}% vs baseline (${perObj})`;
         }
         if (verdict.status === "discard") {
-          geoMeanDiscardReason = verdict.reason;
+          discardReason = verdict.reason;
         }
       } else if (isParetoMode) {
         metric = parsedPrimary!;
@@ -3096,12 +3105,23 @@ function buildHistoryAnnotations(
         } else {
           status = "discard";
           paretoDominatedBy = verdict.dominatedBy;
+          discardReason = verdict.reason;
         }
       } else {
         metric = parsedPrimary!;
         const improved = prevBest === null || isBetter(metric, prevBest, state.bestDirection);
         const keepTie = params.keep_on_tie === true && prevBest !== null && metric === prevBest;
         status = (improved || keepTie) ? "keep" : "discard";
+        if (status === "discard" && prevBest !== null) {
+          if (metric === prevBest) {
+            discardReason = `tied best ${state.metricName} (${formatNum(prevBest, state.metricUnit)}; pass keep_on_tie: true to keep)`;
+          } else {
+            const pctNote = prevBest !== 0
+              ? ` (${metric > prevBest ? "+" : ""}${(((metric - prevBest) / Math.abs(prevBest)) * 100).toFixed(1)}%)`
+              : "";
+            discardReason = `${state.metricName} ${formatNum(metric, state.metricUnit)} did not beat best ${formatNum(prevBest, state.metricUnit)}${pctNote}`;
+          }
+        }
       }
 
       // Build ASI from optional structured inputs + automatic failure context
@@ -3118,6 +3138,8 @@ function buildHistoryAnnotations(
         rawAsi.rollback_reason = timedOut ? `benchmark timeout (${formatDuration(durationSeconds)})` : `benchmark failed (exit ${exitCode})`;
       } else if (status === "checks_failed" && !rawAsi.rollback_reason) {
         rawAsi.rollback_reason = checksTimedOut ? `checks timeout (${formatDuration(checksDuration)})` : "checks.sh failed";
+      } else if (status === "discard" && discardReason && !rawAsi.discard_reason) {
+        rawAsi.discard_reason = discardReason;
       }
       if (isParetoMode && status === "keep") {
         rawAsi.frontier_branch = frontierBranchName(state.results.length + 1);
@@ -3289,6 +3311,8 @@ function buildHistoryAnnotations(
         text += `⏰ Checks timeout (.auto/checks.sh) after ${formatDuration(checksDuration)}\n`;
       } else if (checksPass === false) {
         text += `💥 Checks failed (.auto/checks.sh) in ${formatDuration(checksDuration)}\n`;
+      } else if (status === "discard" && discardReason) {
+        text += `Discard reason: ${discardReason}\n`;
       }
 
       if (state.bestMetric !== null) {
@@ -3494,6 +3518,7 @@ function buildHistoryAnnotations(
         metricName: state.metricName,
         metricUnit: state.metricUnit,
         timing: fullTiming,
+        ...(discardReason ? { discardReason } : {}),
         logged: true,
         experiment: { ...experiment, metrics: { ...experiment.metrics } },
         state: cloneExperimentState(state),
@@ -3605,6 +3630,11 @@ function buildHistoryAnnotations(
         }
 
         if (d.timing) text += "\n" + theme.fg("muted", timingSummary(d.timing));
+        const reason = d.discardReason
+          ?? (typeof exp.asi?.discard_reason === "string" ? exp.asi.discard_reason : undefined);
+        if (exp.status === "discard" && reason) {
+          text += "\n" + theme.fg("warning", `Reason: ${reason}`);
+        }
         const revisitsRun = exp.asi?.revisits_run;
         if (typeof revisitsRun === "number" && Number.isInteger(revisitsRun) && revisitsRun > 0) {
           text += "\n" + theme.fg("accent", `↻ Revisiting #${revisitsRun}`);

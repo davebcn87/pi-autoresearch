@@ -30,7 +30,7 @@ Local helper scripts and mirrors live in `.auto/`, which is automatically added 
 
 ## Setup
 
-1. Ask (or infer) the **Goal** and **Metric(s)** — single primary metric, OR 2–4 co-equal Pareto `objectives` (set `min_delta_percent`, e.g. `1.0`–`2.0`, on noisy metrics so jitter does not bloat the frontier) — then **call `experiment_set` immediately**, before implementation or lengthy exploration. Never replace the experiment tools with handwritten logs or shell-only loops.
+1. Ask (or infer) the **Goal** and **Metric(s)** — single primary metric, OR 2–4 co-equal `objectives` (omit `min_delta_percent` on clean benchmarks, or keep it small — typically `0.5`–`2.0`% matching measured A/A jitter; never invent huge margins like `4`–`6`% that discard real incremental wins) — then **call `experiment_set` immediately**, before implementation or lengthy exploration. Never replace the experiment tools with handwritten logs or shell-only loops.
 2. Infer **Command**, **Files in scope**, and **Constraints**. Create `autoresearch/<goal>-<date>` if needed, preserving existing user work.
 3. Read enough source to define a representative benchmark. Write `.auto/prompt.md`, `.auto/measure.sh`, and any required `.auto/checks.sh`.
 4. Call `experiment` for every attempt. Crashes and failed checks are logged and reverted to the last kept code (with `Full run log` / `Full checks log` paths); neither establishes a baseline. If a passing command omits a required `METRIC` line, fix the script output format and re-run. **The first successful run** automatically establishes the baseline (and initial frontier point in Pareto mode).
@@ -74,13 +74,14 @@ Bash script (`set -euo pipefail`) that pre-checks fast, runs the benchmark, and 
 - **Optional timing:** emit `TIMING start build` / `TIMING end build`, `benchmark`, `load`, etc. (avoid reserved names `experiment`, `checks`, `agent/other`). Optional trailing Unix ms timestamp avoids stdout-buffering artifacts.
 - **For fast, noisy benchmarks** (< 5s), run multiple iterations inside the script and emit the median so confidence and Pareto dominance stay sharp.
 
-### Pareto Frontier Mode (2+ Co-Equal Objectives)
+### Multi-Objective & Pareto Frontier Mode (2+ Co-Equal Objectives)
 
 When optimizing genuine multi-dimensional tradeoffs (e.g. single-stream TPS ↑ + concurrent TPS ↑ + TTFT ↓):
-- Pass `objectives: [{ name, unit, direction, min_delta_percent }, ...]` to `experiment_set`.
-- Every non-dominated `keep` creates/updates `autoresearch/frontier/run-<N>` at `HEAD`, and strictly dominated frontier branches are automatically pruned (`git branch --list 'autoresearch/frontier/*'` always equals the live frontier).
-- Because `.auto/` is git-excluded and history lives in Pi's session tree, you can safely switch to any specialist branch (`git checkout autoresearch/frontier/run-<N>`) to explore from it or run `git diff autoresearch/frontier/run-A..autoresearch/frontier/run-B` to synthesize a unified crossover commit that dominates both.
-- Use `min_delta_percent` (ε-dominance) on noisy benchmarks so ±0.5% jitter doesn't spawn spurious frontier branches.
+- Pass `objectives: [{ name, unit, direction, weight?, min_delta_percent? }, ...]` to `experiment_set`.
+- Choose `strategy`:
+  - **`"geomean"` (default):** weighted geometric-mean Pareto knee on one linear branch. Per-objective `min_delta_percent` noise margins propagate in log-space quadrature into an effective geo-mean keep threshold (printed by `experiment_set`).
+  - **`"pareto"`:** full non-dominated frontier with ε-dominance per objective. Every non-dominated `keep` creates/updates `autoresearch/frontier/run-<N>` at `HEAD`, and strictly dominated frontier branches are automatically pruned (`git branch --list 'autoresearch/frontier/*'` always equals the live frontier). You can switch to any specialist branch (`git checkout autoresearch/frontier/run-<N>`) or run `git diff autoresearch/frontier/run-A..autoresearch/frontier/run-B` to synthesize a unified crossover commit.
+- **Keep `min_delta_percent` conservative and evidence-based.** Measure real A/A run-to-run jitter (or leave it unset / `0.5`–`2.0`%). Oversized noise margins silently lock out legitimate single-subsystem gains — e.g. if one metric has `min_delta_percent` far above actual noise, real +3–5% optimizations get reverted. Always check the `Discard reason:` line returned by `experiment` when a promising run is discarded so you can distinguish a real regression from an overly strict `min_delta_percent` or `max_regression_percent` guard.
 
 ### `.auto/config.json` (optional)
 
@@ -102,7 +103,7 @@ Runs automatically after every passing benchmark when present. Failures log as `
 - **Don't overfit to the benchmark.** Favor general, principled improvements that hold up on real workloads, not benchmark-specific shortcuts.
 - **Watch secondary tradeoffs.** On `keep`, the tip system flags any secondary metric that regressed `>= 5%` vs baseline — verify tradeoffs are acceptable (or use Pareto mode if they are co-equal).
 - **Annotate runs with `hypothesis` and `prev_learning` / `asi`.** Everything lives durably in Pi's session tree; capture *why* an experiment worked or failed.
-- **Every run starts clean.** Discards, crashes and failed checks revert to the last kept code. To fix an attempt instead of redoing it, run the `git cherry-pick -n <sha>` printed in its result, then call `experiment_run` again.
+- **Every run starts clean.** Discards, crashes and failed checks revert to the last kept code. To fix an attempt instead of redoing it, run the `git cherry-pick -n <sha>` printed in its result, then call `experiment` again.
 - **Use `.auto/ideas.md`** to track deferred ideas and dead ends; prune tried items.
 - **Resume via Pi (`pi -c` / `/resume`)** to keep full Pi session-tree history; use Pi `/tree` to fork or rewind search branches cleanly.
 
