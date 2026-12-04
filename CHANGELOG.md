@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-04
+
+### Added
+
+- **The dashboard and its share image show every objective.** For a session with two or more objectives, `/autoresearch export` lists each objective's baseline → knee value and change. The chart defaults to all objectives as % change from baseline, with a tab for each objective and the other tracked metrics. The table gets a column per objective, and the other metrics appear beside it. "Export as image" shows the three heaviest objectives, their trend lines and the knee's overall gain. All values come from the knee run, so every number shown was measured together, and they follow `.auto/config.json` weights and strategy the way the TUI does. Single-metric sessions look exactly as before.
+
+### Fixed
+
+- **Chart axis labels of 1000 and above keep their first digit.** The chart's left margin now grows to fit the widest label; before, "1800.00ms" showed as "800.00ms". Charts with values under 1000 look the same.
+- **Objective weights survive a reload.** Weights set with `experiment_set` are read back from `.auto/log.jsonl`, so the TUI, the loop and the dashboard keep them after Pi restarts instead of falling back to 1.
+- **Ignored runs stay out of the dashboard table.** `ignore_runs` and `unignore_runs` entries no longer show up as extra rows.
+
 ## [2.3.0] - 2026-12-03
 
 ### Breaking Changes

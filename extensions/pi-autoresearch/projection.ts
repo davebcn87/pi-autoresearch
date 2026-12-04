@@ -13,6 +13,16 @@ import {
   type ReconstructedMetricDef,
   type ReconstructedRun,
 } from "./jsonl.ts";
+import {
+  buildParetoCandidates,
+  computeParetoFrontier,
+  findGeoMeanBest,
+  findValidBaseline,
+  type CandidatePoint,
+  type CandidateSource,
+  type ObjectiveDef,
+  type SelectionStrategy,
+} from "./pareto.ts";
 
 export type Direction = "lower" | "higher";
 
@@ -202,4 +212,103 @@ export function projectLog(jsonlText: string): AutoresearchView {
     learnings,
     runs: st.results,
   };
+}
+
+export interface MetricChangeView {
+  name: string;
+  unit: string;
+  direction: Direction;
+  weight: number;
+  baseline: number | null;
+  value: number | null;
+  deltaPct: number | null;
+  better: boolean | null;
+}
+
+/** A multi-objective session as the dashboard shows it: every metric at the knee run against the baseline. */
+export interface ObjectivesView {
+  strategy: SelectionStrategy;
+  baselineRun: number | null;
+  kneeRun: number | null;
+  kneeDeltaPct: number | null;
+  frontierRuns: number[];
+  objectives: MetricChangeView[];
+  monitors: MetricChangeView[];
+}
+
+/** The effective session settings, after `.auto/config.json` weights, directions and strategy apply. */
+export interface ObjectiveSession {
+  results: readonly CandidateSource[];
+  currentSegment: number;
+  metricName: string;
+  metricUnit: string;
+  bestDirection: Direction;
+  objectives: readonly ObjectiveDef[];
+  secondaryMetrics: readonly Pick<ReconstructedMetricDef, "name" | "unit" | "direction">[];
+  selectionStrategy: SelectionStrategy;
+  maxRegressionPercent: number | null;
+}
+
+/**
+ * The knee (weighted geo-mean best) is the one run whose values are shown, in both strategies,
+ * so every number on the dashboard and share image was measured together.
+ */
+export function projectObjectives(session: ObjectiveSession): ObjectivesView | null {
+  if (session.objectives.length < 2) return null;
+  const candidates = buildParetoCandidates(session.results, session.currentSegment, session.metricName);
+  const knee = findGeoMeanBest(candidates, session.objectives, session.maxRegressionPercent);
+  const baseline = knee?.baseline ?? findValidBaseline(candidates, session.objectives);
+  const selected = knee?.best ?? null;
+  return {
+    strategy: session.selectionStrategy,
+    baselineRun: baseline?.run ?? null,
+    kneeRun: selected?.run ?? null,
+    kneeDeltaPct: knee?.score.deltaPct ?? null,
+    frontierRuns: frontierRuns(session, candidates),
+    objectives: session.objectives.map((o) =>
+      metricChange({ name: o.name, unit: o.unit ?? "", direction: o.direction, weight: o.weight ?? 1 }, baseline, selected)
+    ),
+    monitors: monitorDefinitions(session).map((def) => metricChange(def, baseline, selected)),
+  };
+}
+
+function frontierRuns(session: ObjectiveSession, candidates: CandidatePoint[]): number[] {
+  if (session.selectionStrategy !== "pareto") return [];
+  return computeParetoFrontier(candidates, session.objectives).frontier.map((c) => c.run);
+}
+
+type MetricDefinition = Pick<MetricChangeView, "name" | "unit" | "direction" | "weight">;
+
+function monitorDefinitions(session: ObjectiveSession): MetricDefinition[] {
+  const objectiveNames = new Set(session.objectives.map((o) => o.name));
+  const primary = { name: session.metricName, unit: session.metricUnit, direction: session.bestDirection };
+  return [primary, ...session.secondaryMetrics]
+    .filter((def) => !objectiveNames.has(def.name))
+    .map((def) => ({
+      name: def.name,
+      unit: def.unit,
+      direction: resolveSecondaryDirection(def, session.bestDirection),
+      weight: 0,
+    }));
+}
+
+function metricChange(
+  def: MetricDefinition,
+  baseline: CandidatePoint | null,
+  selected: CandidatePoint | null,
+): MetricChangeView {
+  const base = finiteOrNull(baseline?.values[def.name]);
+  const value = finiteOrNull(selected?.values[def.name]);
+  const comparable = base !== null && value !== null;
+  return {
+    ...def,
+    baseline: base,
+    value,
+    deltaPct: comparable ? deltaPercent(value, base) : null,
+    better: comparable && value !== base ? isBetterMetric(value, base, def.direction) : null,
+  };
+}
+
+function finiteOrNull(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
