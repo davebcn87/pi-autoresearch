@@ -328,6 +328,7 @@
     const CHART_PADDING_BELOW = 0.15;
     const CHART_PADDING_ABOVE = 0.12;
     const CHART_MARGINS = { left: 56, right: 18, top: 16, bottom: 30 };
+    const TICK_LABEL_GAP = 8;
     const MONOTONE_HANDLE_RATIO = 0.33;
     const MONO_FONT = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     const POINT_RADIUS = 4;
@@ -903,12 +904,13 @@
       };
     }
 
-    function buildChartGeometry(canvasWidth, canvasHeight, metricRange) {
-      const plotWidth = canvasWidth - CHART_MARGINS.left - CHART_MARGINS.right;
+    function buildChartGeometry(canvasWidth, canvasHeight, metricRange, left) {
+      const plotWidth = canvasWidth - left - CHART_MARGINS.right;
       const plotHeight = canvasHeight - CHART_MARGINS.top - CHART_MARGINS.bottom;
-      const range = Math.max(1, metricRange.max - metricRange.min);
+      const range = metricSpan(metricRange);
 
       return {
+        left,
         canvasWidth,
         canvasHeight,
         plotWidth,
@@ -918,8 +920,8 @@
         metricRange: range,
 
         runToX(index, count) {
-          if (count <= 1) return CHART_MARGINS.left + plotWidth / 2;
-          return CHART_MARGINS.left + (index / (count - 1)) * plotWidth;
+          if (count <= 1) return left + plotWidth / 2;
+          return left + (index / (count - 1)) * plotWidth;
         },
 
         metricToY(metric) {
@@ -930,6 +932,26 @@
           return CHART_MARGINS.top + plotHeight;
         },
       };
+    }
+
+    function metricSpan(metricRange) {
+      return Math.max(1, metricRange.max - metricRange.min);
+    }
+
+    function chartTicks(metricRange) {
+      const step = chooseTickStep(metricSpan(metricRange));
+      const ticks = [];
+      for (let tick = Math.ceil(metricRange.min / step) * step; tick <= metricRange.max; tick += step) ticks.push(tick);
+      return ticks;
+    }
+
+    // Sized to the ink of the widest tick label, so labels of 1000 and above keep their first digit.
+    function chartLeftMargin(ctx, metricRange, formatTick) {
+      const widest = withLabelStyle(ctx, (c) => {
+        c.textAlign = 'right';
+        return Math.max(0, ...chartTicks(metricRange).map(tick => c.measureText(formatTick(tick)).actualBoundingBoxLeft));
+      });
+      return Math.max(CHART_MARGINS.left, Math.ceil(widest) + TICK_LABEL_GAP);
     }
 
     function isCrashRun(run, series = primarySeries()) {
@@ -974,7 +996,7 @@
     function withLabelStyle(ctx, callback) {
       ctx.fillStyle = COLORS.label;
       ctx.font = MONO_FONT;
-      callback(ctx);
+      return callback(ctx);
     }
 
     function renderChart(highlightRunIndex = -1) {
@@ -988,11 +1010,12 @@
       chartState.points = [];
       if (!metricRange) return;
 
-      const geo = buildChartGeometry(width, height, metricRange);
+      const formatTick = tick => formatValue(tick, series.unit);
+      const geo = buildChartGeometry(width, height, metricRange, chartLeftMargin(ctx, metricRange, formatTick));
       chartState.geometry = geo;
       chartState.points = computeChartPoints(geo, series);
 
-      drawGrid(ctx, geo, tick => formatValue(tick, series.unit));
+      drawGrid(ctx, geo, formatTick);
       drawCurve(ctx, chartState.points);
       drawDots(ctx, chartState.points, highlightRunIndex);
       drawXLabels(ctx, geo);
@@ -1005,7 +1028,8 @@
       const percents = trends.flatMap(trend => trend.points.map(point => point.pct));
       if (percents.length === 0) return;
 
-      const geo = buildChartGeometry(width, height, percentRange(percents));
+      const range = percentRange(percents);
+      const geo = buildChartGeometry(width, height, range, chartLeftMargin(ctx, range, formatPercentTick));
       chartState.geometry = geo;
       const count = session.runs.length;
       const placed = trends.map(trend => ({
@@ -1059,7 +1083,7 @@
       ctx.strokeStyle = 'rgba(255,255,255,0.22)';
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(CHART_MARGINS.left, y);
+      ctx.moveTo(geo.left, y);
       ctx.lineTo(geo.canvasWidth - CHART_MARGINS.right, y);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -1081,25 +1105,20 @@
     }
 
     function drawGrid(ctx, geo, formatTick) {
-      const step = chooseTickStep(geo.metricRange);
-      let tick = Math.ceil(geo.metricMin / step) * step;
-
-      while (tick <= geo.metricMax) {
+      chartTicks({ min: geo.metricMin, max: geo.metricMax }).forEach(tick => {
         const y = geo.metricToY(tick);
 
         ctx.strokeStyle = COLORS.grid;
         ctx.beginPath();
-        ctx.moveTo(CHART_MARGINS.left, y);
+        ctx.moveTo(geo.left, y);
         ctx.lineTo(geo.canvasWidth - CHART_MARGINS.right, y);
         ctx.stroke();
 
         withLabelStyle(ctx, (c) => {
           c.textAlign = 'right';
-          c.fillText(formatTick(tick), CHART_MARGINS.left - 8, y + 3);
+          c.fillText(formatTick(tick), geo.left - TICK_LABEL_GAP, y + 3);
         });
-
-        tick += step;
-      }
+      });
     }
 
     function drawCurve(ctx, points, color = COLORS.line) {

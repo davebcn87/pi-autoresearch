@@ -104,7 +104,7 @@ function dashboard() {
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); },
   };
   const context = vm.createContext({ document });
-  vm.runInContext(script + ";globalThis.api = { parseAutoresearchText, applyParsedData, applyObjectivesView, isMultiObjective, objectiveTrends, shareShownObjectives, shareObjectiveDeltaText, metricSeries, percentChange, session };", context);
+  vm.runInContext(script + ";globalThis.api = { parseAutoresearchText, applyParsedData, applyObjectivesView, isMultiObjective, objectiveTrends, shareShownObjectives, shareObjectiveDeltaText, metricSeries, percentChange, chartLeftMargin, formatValue, session };", context);
   return context.api;
 }
 
@@ -189,4 +189,13 @@ test("browser treats a zero in a non-primary metric as a measurement, not a fail
   assert.equal(spawns.hasValue(spawns.valueOf(api.session.runs[0])), true);
   assert.equal(api.percentChange(0, 10), -100);
   assert.equal(api.percentChange(5, 0), null);
+});
+
+test("chart's left margin grows to fit tick labels of 1000 and above, and stays put below that", () => {
+  const api = dashboard();
+  const monospaceInk = { measureText: (text) => ({ actualBoundingBoxLeft: text.length * 6 - 1 }) };
+  const ms = (tick) => api.formatValue(tick, "ms");
+  assert.equal(api.chartLeftMargin(monospaceInk, { min: 100, max: 900 }, ms), 56, "999.99ms fits the default margin");
+  const margin = api.chartLeftMargin(monospaceInk, { min: 1100, max: 1900 }, ms);
+  assert.ok(margin - 8 >= "1900.00ms".length * 6 - 1, `the widest label fits left of the plot, got margin ${margin}`);
 });
