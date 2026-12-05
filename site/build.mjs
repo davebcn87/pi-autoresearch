@@ -2,6 +2,7 @@ import {cpSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync} fr
 import {resolve} from 'node:path';
 import MarkdownIt from 'markdown-it';
 import markdownItAnchor from 'markdown-it-anchor';
+import {isMissingSocialImage, pagesWithSocialImage} from './scripts/social-images.mjs';
 
 const siteDirectory = import.meta.dirname;
 const buildDirectory = resolve(siteDirectory, 'build');
@@ -16,6 +17,7 @@ await import('./scripts/generate-casts.mjs');
 buildConfigurationPage();
 buildRevisitingDiscardsPost();
 copyPlayerAssets();
+requireSocialImages();
 
 function prepareBuildDirectory() {
   rmSync(buildDirectory, {recursive: true, force: true});
@@ -132,6 +134,18 @@ function copyPlayerAssets() {
   copyFileSync(resolve(playerDirectory, 'asciinema-player.min.js'), resolve(vendorDirectory, 'asciinema-player.min.js'));
   copyFileSync(resolve(playerDirectory, 'asciinema-player.css'), resolve(vendorDirectory, 'asciinema-player.css'));
   copyFileSync(resolve(siteDirectory, 'node_modules/asciinema-player/LICENSE'), resolve(vendorDirectory, 'asciinema-player.LICENSE'));
+}
+
+// A page that links a social image nobody made shows a broken card wherever it is shared.
+// The preview script passes the flag, because it builds the site to capture that very image.
+function requireSocialImages() {
+  if (process.argv.includes('--allow-missing-social-images')) return;
+  const missing = pagesWithSocialImage(buildDirectory)
+    .filter((page) => isMissingSocialImage(resolve(buildDirectory, 'assets'), page));
+  if (missing.length === 0) return;
+  const pages = missing.map(({page, image}) => `  ${page} names assets/${image}`).join('\n');
+  console.error(`These pages name a social image that does not exist:\n${pages}\nRun \`pnpm --dir site social\` on a Mac and commit the image.`);
+  process.exit(1);
 }
 
 function escapeHtml(value) {
