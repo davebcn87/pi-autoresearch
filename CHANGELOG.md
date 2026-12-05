@@ -88,6 +88,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - **The machine is modelled in TLA+** (`formal/`). TLC checks what the loop promises over every order of Pi, the user and the session files, and a test holds the real `step` to every row of the model. `pnpm model` runs the checks; see `formal/README.md`.
+- `PI_AUTORESEARCH_TRACE=<file>` journals every step of the loop (event, state before and after, effects). `pnpm trace <file>` prints it as a timeline and replays it through the current code.
 
 ### Fixed
 
