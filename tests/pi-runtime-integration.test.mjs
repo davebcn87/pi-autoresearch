@@ -137,6 +137,7 @@ test("live edits to .auto/config.json take effect immediately and checks gate bl
       description: "checks failed attempt",
       hypothesis: "h1",
     }, undefined, undefined, ctx);
+    assert.equal(runRes.details.command, "./.auto/measure.sh");
     assert.equal(runRes.details.parsedPrimary, 42);
     assert.equal(runRes.details.checksPass, false);
     assert.equal(runRes.details.logged, true);
