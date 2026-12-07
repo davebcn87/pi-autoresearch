@@ -2851,7 +2851,9 @@ function buildHistoryAnnotations(
       // Resolve command: default to ./.auto/measure.sh (or ./autoresearch.sh) when present
       const autoresearchShPath = autoresearchScriptPath(workDir);
       const hasMeasureScript = fs.existsSync(autoresearchShPath);
-      const benchmarkScriptRel = path.relative(workDir, autoresearchShPath) || path.basename(autoresearchShPath);
+      // The command validator and Bash both expect forward slashes.
+      const benchmarkScriptRel = (path.relative(workDir, autoresearchShPath) || path.basename(autoresearchShPath))
+        .split(path.sep).join("/");
       const command = (typeof params.command === "string" && params.command.trim())
         ? params.command.trim()
         : hasMeasureScript
