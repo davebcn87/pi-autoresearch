@@ -61,6 +61,7 @@ async function isGitWorkTree(git: Git): Promise<boolean> {
 /** Commits the uncommitted code (new files included) under a ref without moving HEAD. Returns its short sha, or "" when there is nothing to save. */
 async function saveAttempt(git: Git, run: number, status: string): Promise<string> {
   const add = await git("add", "-A", ...CODE);
+
   if (add.code !== 0) return "";
   const nothingStaged = (await git("diff", "--cached", "--quiet", ...CODE)).code === 0;
   if (nothingStaged) return "";
@@ -76,6 +77,7 @@ async function saveAttempt(git: Git, run: number, status: string): Promise<strin
 /** Lists workDir-relative non-session paths without :(exclude,glob) pathspecs, which expand cone-mode sparse indexes. */
 async function listChangedCodePaths(git: Git, args: readonly string[]): Promise<{ paths: string[]; error: string }> {
   const result = await git(...args);
+
   if (result.code !== 0) return { paths: [], error: `git ${args[0]}: ${(result.stdout + result.stderr).trim().slice(0, 200)}` };
   const paths = result.stdout.split("\0").filter((entry) => entry.length > 0 && !isSessionFilePath(entry));
   return { paths, error: "" };
@@ -84,6 +86,7 @@ async function listChangedCodePaths(git: Git, args: readonly string[]): Promise<
 async function runPathBatches(git: Git, prefix: readonly string[], paths: readonly string[]): Promise<string> {
   for (let i = 0; i < paths.length; i += PATH_BATCH_SIZE) {
     const result = await git(...prefix, "--", ...paths.slice(i, i + PATH_BATCH_SIZE));
+
     if (result.code !== 0) return `git ${prefix[0]}: ${(result.stdout + result.stderr).trim().slice(0, 200)}`;
   }
   return "";
@@ -92,16 +95,21 @@ async function runPathBatches(git: Git, prefix: readonly string[], paths: readon
 /** Returns the failure text, or "" when the code tree matches HEAD again. */
 async function discardUncommittedCode(git: Git): Promise<string> {
   const staged = await listChangedCodePaths(git, ["diff", "--cached", "--name-only", "--no-renames", "--relative", "-z", "--", "."]);
+
   if (staged.error) return staged.error;
   const resetError = await runPathBatches(git, ["reset", "-q", "HEAD"], staged.paths);
+
   if (resetError) return resetError;
 
   const dirty = await listChangedCodePaths(git, ["diff", "--name-only", "--no-renames", "--relative", "-z", "--", "."]);
+
   if (dirty.error) return dirty.error;
   const checkoutError = await runPathBatches(git, ["checkout"], dirty.paths);
+
   if (checkoutError) return checkoutError;
 
   const clean = await git("clean", "-fdq", ...SESSION_FILE_CLEAN_EXCLUDES);
+
   if (clean.code !== 0) return `git clean: ${(clean.stdout + clean.stderr).trim().slice(0, 200)}`;
   return "";
 }
