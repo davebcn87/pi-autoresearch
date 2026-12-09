@@ -27,7 +27,14 @@ export const SESSION_FILE_EXCLUDES = [
 const SESSION_FILE_CLEAN_EXCLUDES = ["-e", AUTO_DIR, "-e", `**/${AUTO_DIR}/**`, "-e", "autoresearch.*", "-e", "**/autoresearch.*/**"];
 const CODE = ["--", ".", ...SESSION_FILE_EXCLUDES];
 export const ATTEMPT_REF_PREFIX = "refs/autoresearch/attempts";
-const GIT_STEP_TIMEOUT_MS = 10000;
+const GIT_STEP_TIMEOUT_MS = 30000;
+const PATH_BATCH_SIZE = 200;
+
+export function isSessionFilePath(relPath: string): boolean {
+  const segments = relPath.replace(/\\/g, "/").split("/");
+
+  return segments.some((segment) => segment === AUTO_DIR || segment.startsWith("autoresearch."));
+}
 
 export function restoreAttemptCommand(sha: string): string {
   return `git cherry-pick -n ${sha}`;
@@ -55,28 +62,121 @@ async function isGitWorkTree(git: Git): Promise<boolean> {
 
 /** Commits the uncommitted code (new files included) under a ref without moving HEAD. Returns its short sha, or "" when there is nothing to save. */
 async function saveAttempt(git: Git, run: number, status: string): Promise<string> {
-  await git("add", "-A", ...CODE);
+  const add = await git("add", "-A", ...CODE);
+
+  if (add.code !== 0) {
+    return "";
+  }
+
   const nothingStaged = (await git("diff", "--cached", "--quiet", ...CODE)).code === 0;
-  if (nothingStaged) return "";
+
+  if (nothingStaged) {
+    return "";
+  }
+
   const tree = await git("write-tree");
-  if (tree.code !== 0) return "";
+
+  if (tree.code !== 0) {
+    return "";
+  }
+
   const commit = await git("commit-tree", tree.stdout.trim(), "-p", "HEAD", "-m", `autoresearch #${run} ${status} (not kept)`);
   const sha = commit.code === 0 ? commit.stdout.trim() : "";
-  if (!sha) return "";
+
+  if (!sha) {
+    return "";
+  }
+
   await git("update-ref", `${ATTEMPT_REF_PREFIX}/${run}`, sha);
   return sha.slice(0, 7);
 }
 
+/**
+ * Lists workDir-relative non-session paths without :(exclude,glob) pathspecs,
+ * which force git reset/checkout to expand cone-mode sparse indexes.
+ */
+async function listChangedCodePaths(
+  git: Git,
+  args: ReadonlyArray<string>,
+): Promise<{ paths: string[]; error: string }> {
+  const result = await git(...args);
+
+  if (result.code !== 0) {
+    return { paths: [], error: `git ${args[0]}: ${(result.stdout + result.stderr).trim().slice(0, 200)}` };
+  }
+
+  const paths = result.stdout
+    .split("\0")
+    .filter((entry) => entry.length > 0 && !isSessionFilePath(entry));
+
+  return { paths, error: "" };
+}
+
+async function runPathBatches(
+  git: Git,
+  prefix: ReadonlyArray<string>,
+  paths: ReadonlyArray<string>,
+): Promise<string> {
+  for (let i = 0; i < paths.length; i += PATH_BATCH_SIZE) {
+    const batch = paths.slice(i, i + PATH_BATCH_SIZE);
+    const result = await git(...prefix, "--", ...batch);
+
+    if (result.code !== 0) {
+      return `git ${prefix[0]}: ${(result.stdout + result.stderr).trim().slice(0, 200)}`;
+    }
+  }
+
+  return "";
+}
+
 /** Returns the failure text, or "" when the code tree matches HEAD again. */
 async function discardUncommittedCode(git: Git): Promise<string> {
-  const steps = [
-    ["reset", "-q", "HEAD", ...CODE],
-    ["checkout", ...CODE],
-    ["clean", "-fdq", ...SESSION_FILE_CLEAN_EXCLUDES],
-  ];
-  for (const step of steps) {
-    const result = await git(...step);
-    if (result.code !== 0) return `git ${step[0]}: ${(result.stdout + result.stderr).trim().slice(0, 200)}`;
+  const staged = await listChangedCodePaths(git, [
+    "diff",
+    "--cached",
+    "--name-only",
+    "--no-renames",
+    "--relative",
+    "-z",
+    "--",
+    ".",
+  ]);
+
+  if (staged.error) {
+    return staged.error;
   }
+
+  const resetError = await runPathBatches(git, ["reset", "-q", "HEAD"], staged.paths);
+
+  if (resetError) {
+    return resetError;
+  }
+
+  const dirty = await listChangedCodePaths(git, [
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "--relative",
+    "-z",
+    "--",
+    ".",
+  ]);
+
+  if (dirty.error) {
+    return dirty.error;
+  }
+
+  const checkoutError = await runPathBatches(git, ["checkout"], dirty.paths);
+
+  if (checkoutError) {
+    return checkoutError;
+  }
+
+  const clean = await git("clean", "-fdq", ...SESSION_FILE_CLEAN_EXCLUDES);
+
+  if (clean.code !== 0) {
+    return `git clean: ${(clean.stdout + clean.stderr).trim().slice(0, 200)}`;
+  }
+
   return "";
 }
