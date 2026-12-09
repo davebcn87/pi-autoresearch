@@ -401,7 +401,7 @@ const InitParams = Type.Object({
   ),
   max_iterations: Type.Optional(
     Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
-      description: "Optional maximum experiments before auto-pausing (null = unlimited).",
+      description: "Optional total experiments in the current segment before auto-pausing (null = unlimited).",
     })
   ),
   time_goal_seconds: Type.Optional(
@@ -2506,13 +2506,13 @@ function buildHistoryAnnotations(
     const extra =
       "## Autoresearch Mode (ACTIVE)" +
       "\nYou are in autoresearch mode. Optimize your metric(s) through an autonomous experiment loop." +
-      "\nCall experiment_set as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and on non-keep saves the attempt under a git ref and reverts to the last kept code, so every run starts clean. NEVER STOP until interrupted." +
+      "\nCall experiment_set as soon as the objective(s) are known, before implementation or optimization — pass a single metric or 2+ co-equal `objectives` for Pareto frontier mode. Then call experiment for every attempt: it runs the benchmark (+ checks if present), tees full output to temp logs, logs results directly into Pi's session tree (with a gitignored `.auto/log.jsonl` mirror), auto-commits clean code on `keep` (maintaining `autoresearch/frontier/run-<N>` branches in Pareto mode), and on non-keep saves the attempt under a git ref and reverts to the last kept code, so every run starts clean. Keep iterating autonomously until interrupted or the user asks to pause or stop." +
       `\nExperiment rules: ${mdPath} — read this file at the start of every session and after compaction.` +
       `\nOptional backpressure checks (${checksPath}): when present, run automatically after passing benchmarks; failures log as checks_failed and revert like a discard.` +
       `\nOptional ideas backlog (${ideasPath}): record promising deferred ideas and prune tried/stale entries.` +
       "\nSession files under `.auto/` are auto-excluded in `.git/info/exclude` so code branches stay pure and switching Pareto frontier branches never rewinds your Pi session log." +
       `\n${BENCHMARK_GUARDRAIL}` +
-      "\nIf the user sends a message while an experiment is running, let experiment finish first, then address their message.";
+      '\nIf the user sends a message while an experiment is running, let experiment finish first, then address their message. Because the extension auto-continues after logged experiments while mode is `on`, call `experiment_set({ mode: "paused" })` (or `mode: "off"` to end the session, or `max_iterations` for a fixed run count) whenever the user asks in conversation to pause or stop, or when waiting for their answer before running another experiment.';
 
     if (sections) {
       sections.autoresearch = extra;
@@ -2525,21 +2525,21 @@ function buildHistoryAnnotations(
   });
 
   // -----------------------------------------------------------------------
-  // experiment_set tool — one-time setup
+  // experiment_set tool — setup, live settings, and lifecycle control
   // -----------------------------------------------------------------------
 
   registerGatedTool({
     name: "experiment_set",
     executionMode: "sequential",
-    label: "Init Experiment",
+    label: "Configure Experiment",
     description:
-      "Initialize the experiment session. Call once before the first experiment to set the name and either a single primary metric or 2+ co-equal Pareto `objectives` (with optional `min_delta_percent` noise margin). Persists config into Pi's session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.",
+      'Configure the experiment session, update live settings (`max_iterations`, `ignore_runs`, `strategy`, `objectives`), or change loop lifecycle (`mode`: "on" | "paused" | "off"). Call before the first `experiment` to set the name and single metric or 2+ co-equal Pareto `objectives`. Persists config into Pi\'s session tree, excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror.',
     promptSnippet:
-      "Initialize experiment session (name, metric or Pareto objectives[]). Call once before first run.",
+      "Configure experiment session (metrics/objectives, max_iterations, ignore_runs) or change loop mode (on/paused/off).",
     promptGuidelines: [
-      "Call experiment_set exactly once at the start of an autoresearch session, before the first experiment.",
+      "Call experiment_set before the first experiment to set the session name and metric or Pareto objectives; do not re-pass name, metric_name, or objectives unless changing the target (which starts a new baseline segment).",
       "Use `objectives` (2+ metrics with optional `min_delta_percent`) when optimizing co-equal tradeoffs (e.g. throughput + latency) to maintain a Pareto frontier.",
-      "If the session already has a config in Pi's session branch (or `.auto/log.jsonl`), do NOT call experiment_set again unless the target changes.",
+      'Call experiment_set with `mode: "paused"` (or `mode: "off"`) whenever the user asks in conversation to pause or stop, or when waiting for their reply before another run; pass `mode: "on"` when they ask to resume (then run the next experiment), and `max_iterations` for a fixed total run count in the current segment.',
     ],
     annotations: {
       readOnlyHint: false,
@@ -2742,10 +2742,18 @@ function buildHistoryAnnotations(
       const objectivesSummary = state.objectives.length >= 2
         ? `\nMulti-objective (${state.selectionStrategy === "geomean" ? "weighted geo-mean Pareto knee" : "full Pareto frontier"}): ${state.objectives.map((o) => `${o.name} (${o.unit || "unitless"}, ${o.direction}${(o.weight ?? 1) !== 1 ? `, ${o.weight}×` : ""}${o.minDeltaPercent ? `, min Δ ${o.minDeltaPercent}%` : ""})`).join(", ")}${effectiveMinDeltaNote} — edit weights/strategy anytime via /autoresearch config`
         : `\nMetric: ${state.metricName} (${state.metricUnit || "unitless"}, ${state.bestDirection} is better)`;
+      const lifecycleHeadings: Record<"on" | "paused" | "off", string> = {
+        paused: "⏸️ Autoresearch paused",
+        off: "⏹️ Autoresearch stopped",
+        on: "▶️ Autoresearch resumed",
+      };
+      const heading = !hasConfigUpdate && params.mode
+        ? `${lifecycleHeadings[params.mode]}: "${state.name ?? "Autoresearch"}"`
+        : `✅ Experiment configured: "${state.name ?? "Autoresearch"}"${reinitNote}`;
       return {
         content: [{
           type: "text",
-          text: `✅ Experiment configured: "${state.name ?? "Autoresearch"}"${reinitNote}${objectivesSummary}${changesNote}${limitNote}${workDirNote}`,
+          text: `${heading}${objectivesSummary}${changesNote}${limitNote}${workDirNote}`,
         }],
         details: { state: cloneExperimentState(state) },
       };
@@ -2753,7 +2761,13 @@ function buildHistoryAnnotations(
 
     renderCall(args, theme, context) {
       let text = theme.fg("toolTitle", theme.bold("experiment_set "));
-      text += theme.fg("accent", args.name ?? "");
+      const summary = args.name
+        ?? (args.mode ? `mode=${args.mode}` : undefined)
+        ?? (args.max_iterations !== undefined ? `max_iterations=${args.max_iterations ?? "unlimited"}` : undefined)
+        ?? (args.ignore_runs?.length ? `ignore ${args.ignore_runs.map((r: { run: number }) => `#${r.run}`).join(", ")}` : undefined)
+        ?? (args.unignore_runs?.length ? `unignore ${args.unignore_runs.map((n: number) => `#${n}`).join(", ")}` : undefined)
+        ?? "";
+      text += theme.fg("accent", summary);
       const comp = (context?.lastComponent as Text | undefined) ?? new Text("", 0, 0);
       comp.setText(text);
       return comp;

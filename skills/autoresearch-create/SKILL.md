@@ -9,7 +9,7 @@ Pi-native autonomous experiment loop: try ideas, keep what improves your metric(
 
 ## Tools
 
-- **`experiment_set`** — configure the session with a single metric (`name`, `metric_name`, `metric_unit`, `direction`) **or** 2+ co-equal Pareto `objectives` (`[{ name, unit?, direction, min_delta_percent? }]`). Persists config into Pi's session tree, auto-excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror. Call again only if the optimization target changes.
+- **`experiment_set`** — configure the session with a single metric (`name`, `metric_name`, `metric_unit`, `direction`) **or** 2+ co-equal Pareto `objectives` (`[{ name, unit?, direction, min_delta_percent? }]`). Persists config into Pi's session tree, auto-excludes `.auto/` via `.git/info/exclude`, and writes a gitignored `.auto/log.jsonl` mirror. Call again to update live settings (`max_iterations`, `ignore_runs`, `strategy`), change loop lifecycle (`mode: "on" | "paused" | "off"`), or change the optimization target.
 - **`experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, tees full output from byte 0 to an overwriting temp log, parses `METRIC`/`TIMING`, logs into Pi's session tree (+ gitignored `.auto/log.jsonl` mirror), auto-commits **clean code only** on `keep` (managing `autoresearch/frontier/run-<N>` branches in Pareto mode), and reverts to the last kept code on non-keep, saving the attempt (`git cherry-pick -n <sha>` from the result brings it back). Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Fullscreen dashboard: `/autoresearch dashboard`.
 
 ## Pi-Native Log & Session Files
@@ -107,4 +107,4 @@ Runs automatically after every passing benchmark when present. Failures log as `
 - **Use `.auto/ideas.md`** to track deferred ideas and dead ends; prune tried items.
 - **Resume via Pi (`pi -c` / `/resume`)** to keep full Pi session-tree history; use Pi `/tree` to fork or rewind search branches cleanly.
 
-**NEVER STOP unless interrupted or native recovery is exhausted.** Respect Esc/user abort: the extension persistently pauses and requires explicit `/autoresearch resume` or `/autoresearch <context>`.
+**NEVER STOP unless interrupted, the user asks in conversation to pause or stop, or native recovery is exhausted.** When the user asks in chat to pause, stop, cap runs, or wait for their answer before continuing, call `experiment_set` (`mode: "paused"`, `mode: "off"`, or `max_iterations`) so auto-continuation stops cleanly. Respect Esc/user abort: the extension persistently pauses and requires explicit `/autoresearch resume`, `/autoresearch <context>`, or `experiment_set({ mode: "on" })`.
