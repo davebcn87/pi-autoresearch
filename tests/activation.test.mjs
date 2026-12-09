@@ -1435,3 +1435,71 @@ test("compactEvery triggers deterministic compaction draft with firstKeptEntryId
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("conversational pause and stop via experiment_set prevent auto-continuation and are surfaced in model guidance", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-autoresearch-pause-"));
+
+  try {
+    await writeSameCwdLog(cwd);
+    const harness = createHarness({ cwd, branch: [activationEntry(cwd, true)] });
+    await harness.handlers.get("session_start")({}, harness.ctx);
+
+    const sections = {};
+    await harness.handlers.get("before_agent_start")(
+      { messageType: "user", prompt: "go", systemPrompt: "BASE", systemPromptOptions: { sections } },
+      harness.ctx,
+    );
+    assert.match(sections.autoresearch, /experiment_set\(\{ mode: "paused" \}\)/);
+
+    const setTool = harness.tools.get("experiment_set");
+    const guidelines = (setTool.promptGuidelines ?? []).join("\n");
+    assert.match(guidelines, /mode: "paused"/);
+    assert.doesNotMatch(guidelines, /Call experiment_set exactly once/);
+
+    const pausedCall = setTool.renderCall({ mode: "paused" }, PLAIN_THEME, {}).render(80).join("\n");
+    assert.match(pausedCall, /experiment_set mode=paused/);
+
+    // Log an experiment, then self-pause before settle (e.g., user asked "stop after this").
+    await harness.tools.get("experiment").execute("t1", {
+      command: "printf 'METRIC runtime_ms=9\\n'",
+      description: "final experiment",
+      hypothesis: "last check before pause",
+    }, undefined, undefined, harness.ctx);
+
+    const pauseRes = await setTool.execute("p1", { mode: "paused" }, undefined, undefined, harness.ctx);
+    assert.match(pauseRes.content[0].text, /Autoresearch paused/);
+    assert.match(pauseRes.content[0].text, /mode=paused/);
+
+    const settleAfterPause = await harness.handlers.get("agent_before_settle")(
+      { outcome: "completed", entries: [], continue: false, context: { canContinue: false } },
+      harness.ctx,
+    );
+    assert.equal(settleAfterPause, undefined);
+
+    // Resuming via experiment_set({ mode: "on" }) + logging re-enables auto-continuation.
+    const resumeRes = await setTool.execute("r1", { mode: "on" }, undefined, undefined, harness.ctx);
+    assert.match(resumeRes.content[0].text, /Autoresearch resumed/);
+    await harness.tools.get("experiment").execute("t2", {
+      command: "printf 'METRIC runtime_ms=8\\n'",
+      description: "resumed experiment",
+      hypothesis: "continue after user approval",
+    }, undefined, undefined, harness.ctx);
+
+    const settleAfterResume = await harness.handlers.get("agent_before_settle")(
+      { outcome: "completed", entries: [], continue: false, context: { canContinue: false } },
+      harness.ctx,
+    );
+    assert.equal(settleAfterResume?.continue, true);
+
+    // Stopping via experiment_set({ mode: "off" }) also suppresses continuation.
+    const offRes = await setTool.execute("o1", { mode: "off" }, undefined, undefined, harness.ctx);
+    assert.match(offRes.content[0].text, /Autoresearch stopped/);
+    const settleAfterOff = await harness.handlers.get("agent_before_settle")(
+      { outcome: "completed", entries: [], continue: false, context: { canContinue: false } },
+      harness.ctx,
+    );
+    assert.equal(settleAfterOff, undefined);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
