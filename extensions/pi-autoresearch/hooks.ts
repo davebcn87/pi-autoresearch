@@ -124,6 +124,9 @@ export async function runHook(payload: HookPayload): Promise<HookResult> {
     child.on("error", (err) => finish(null, err.message));
     child.on("close", (code) => finish(code));
 
+    // A hook can exit without reading stdin; consume the resulting EPIPE on
+    // the stdin stream instead of letting it become an uncaught exception.
+    child.stdin.on("error", () => {});
     child.stdin.write(JSON.stringify(payload));
     child.stdin.end();
   });
