@@ -59,5 +59,8 @@
     "@earendil-works/pi-coding-agent": "^1.7.0",
     "@earendil-works/pi-tui": "^1.7.0",
     "typebox": "^1.4.0"
+  },
+  "optionalDependencies": {
+    "longmemory": "2.1.6"
   }
 }
