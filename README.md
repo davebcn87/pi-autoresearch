@@ -315,6 +315,31 @@ Create `.auto/config.json` in your pi session directory to customize behavior:
 | `compactAtPercent` | number \| `false` | Context-window percentage ceiling for deterministic compaction between experiments (default `70`). Set `0` or `false` to disable. |
 | `compactAtTokens` | number \| `false` | Optional absolute token ceiling override instead of `compactAtPercent`. Set `0` or `false` to disable automatic compaction. |
 
+### LongMemory integration (optional)
+
+The optional [`longmemory`](https://www.npmjs.com/package/longmemory) integration is off unless you enable it explicitly. It is declared as an `optionalDependencies` entry, imported lazily on first use, and never loaded by the default path.
+
+```bash
+npm install longmemory   # or: pnpm add longmemory
+```
+
+Runtime: Node.js >= 22 (the package's ESM entry). Enable it through `createLongMemory` from `extensions/pi-autoresearch/longmemory.ts` (or `longmemory.js`):
+
+```ts
+import { createLongMemory } from "./extensions/pi-autoresearch/longmemory.ts";
+
+const memory = createLongMemory({
+  enabled: true,
+  user_id: "alice",
+  store: "sqlite",         // omit for the in-memory client
+  db_path: "./longmemory.db", // required with store: "sqlite"
+  tenant_id: "acme",       // optional, requires store: "sqlite"
+  timeout_ms: 30_000,      // optional, default 30s
+});
+```
+
+`enabled: true` and a non-empty `user_id` are required; unknown options are rejected rather than ignored. Calls are serialized, each one is bounded by `timeout_ms`, and `close()` is idempotent.
+
 ### Long-running loops and context
 
 The loop is designed to run unattended across context limits. When pi compacts the conversation (or when optional `compactEvery` triggers a periodic reset), autoresearch replaces the LLM compaction call with a deterministic summary built directly from `.auto/prompt.md`, `.auto/ideas.md`, and the tail of `.auto/log.jsonl`, then continues cleanly via pi's `agent_before_settle` boundary. All progress is persisted in those files, so the post-summary turn rehydrates from the source of truth instead of relying on whatever survived compaction. No tuning required — if pi's auto-compaction is enabled (the default), this just works.
